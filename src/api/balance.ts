@@ -50,6 +50,8 @@ export const balanceApi = {
     amount_rubles: number;
     status: string;
     expires_at: string | null;
+    /** Свой экран оплаты (Cashera H2H): строка QR СБП или платёжная ссылка. */
+    qr_payload?: string | null;
   }> => {
     const payload: {
       amount_kopeks: number;
@@ -79,7 +81,12 @@ export const balanceApi = {
     balance_after?: number;
     bonus_description?: string | null;
     error?: string;
-    eligible_subscriptions?: Array<{ id: number; tariff_name: string; days_left: number; status?: string }>;
+    eligible_subscriptions?: Array<{
+      id: number;
+      tariff_name: string;
+      days_left: number;
+      status?: string;
+    }>;
     code?: string;
   }> => {
     const response = await apiClient.post('/cabinet/promocode/activate', {
