@@ -17,8 +17,12 @@ import {
 } from '../api/branding';
 import { getAndClearReturnUrl, tokenStorage } from '../utils/token';
 import { getApiErrorMessage } from '../utils/api-error';
-import { isInTelegramWebApp, getTelegramInitData, useTelegramSDK } from '../hooks/useTelegramSDK';
-import { closeMiniApp } from '@telegram-apps/sdk-react';
+import {
+  isInTelegramWebApp,
+  getTelegramInitData,
+  useTelegramSDK,
+  closeTelegramApp,
+} from '../hooks/useTelegramSDK';
 import LanguageSwitcher from '../components/LanguageSwitcher';
 import TelegramLoginButton from '../components/TelegramLoginButton';
 import OAuthProviderIcon from '../components/OAuthProviderIcon';
@@ -316,13 +320,11 @@ export default function Login({ mode }: { mode: 'login' | 'register' }) {
     localStorage.removeItem('cabinet-auth');
     localStorage.removeItem('tg_user_id');
 
-    try {
-      // Close miniapp — Telegram will provide fresh initData on reopen
-      closeMiniApp();
-    } catch {
-      // If closeMiniApp fails, force a clean page reload
-      window.location.reload();
-    }
+    // Close miniapp — Telegram will provide fresh initData on reopen.
+    // closeTelegramApp() tries three close paths and never throws; a page
+    // reload here would drop the launch params and strand the user in
+    // "browser" mode.
+    closeTelegramApp();
   };
 
   const handleEmailSubmit = async (e: React.SyntheticEvent) => {
