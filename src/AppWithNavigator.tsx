@@ -30,6 +30,11 @@ const TWEMOJI_OPTIONS = { className: 'twemoji', folder: 'svg', ext: '.svg' } as 
 /** Pages reachable from bottom nav — treat as top-level (no back button). */
 const BOTTOM_NAV_PATHS = ['/', '/subscriptions', '/balance', '/referral', '/support', '/wheel'];
 
+/** Auth entry pages — Back from here lands on a guarded route that bounces
+ * straight back to /login, so the button looks dead. Hide it and let Telegram
+ * surface its native Close (X). */
+const AUTH_ENTRY_PATHS = ['/login', '/register'];
+
 /** Matches /subscriptions/:numericId. When the user has a single tariff and at
  * most one subscription, the /subscriptions list auto-redirects straight back
  * here (Subscriptions.tsx), so this page is effectively top-level: we hide the
@@ -107,7 +112,10 @@ function TelegramBackButton() {
       } catch {}
       return;
     }
-    const isTopLevel = location.pathname === '' || BOTTOM_NAV_PATHS.includes(location.pathname);
+    const isTopLevel =
+      location.pathname === '' ||
+      BOTTOM_NAV_PATHS.includes(location.pathname) ||
+      AUTH_ENTRY_PATHS.includes(location.pathname);
     // Depth-independent on purpose: whether the user deep-linked in or navigated
     // here in-app, a single-tariff detail whose list just bounces back has no
     // real "back" target. Showing Back here is exactly what looped through the
