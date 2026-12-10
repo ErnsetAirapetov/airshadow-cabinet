@@ -477,9 +477,12 @@ function checkForkDivergence(cwd: string, point: { ref: string; commit: string }
   return compare(cwd, commit, changes, registry);
 }
 
-function formatReport(report: CompareResult): string {
+function formatReport(
+  report: CompareResult,
+  point: { ref: string; commit: string } = UPSTREAM_POINT,
+): string {
   const lines: string[] = [
-    `апстримная точка ${UPSTREAM_POINT.ref} (${UPSTREAM_POINT.commit.slice(0, 8)}), ` +
+    `апстримная точка ${point.ref} (${point.commit.slice(0, 8)}), ` +
       `расхождений в diff: ${report.counts.changes}, ` +
       `строк реестра: M ${report.counts.m} · D ${report.counts.d} · A ${report.counts.a}`,
   ];
@@ -617,7 +620,7 @@ describe('реестр локальных патчей форка (#78)', () => 
   it('фактическое расхождение с апстримной точкой совпадает с реестром', () => {
     const report = checkForkDivergence(REPO_ROOT, UPSTREAM_POINT);
     // Строка в лог прогона: точка, число расхождений и размер реестра — чтобы
-    // зелёный тест в CI был verde с названной ревизией, а не «что-то сверилось».
+    // зелёный тест был зелёным С НАЗВАННОЙ РЕВИЗИЕЙ, а не «что-то сверилось».
     console.info(`[fork-patch-registry] ${formatReport(report).split('\n')[0]}`);
     expect(formatReport(report)).not.toContain('не зарегистрировано');
     expect(report.unregistered, formatReport(report)).toEqual([]);
@@ -647,7 +650,7 @@ describe('реестр локальных патчей форка (#78)', () => 
         fork: cleanFork,
       });
       const report = checkForkDivergence(dir, point);
-      expect(formatReport(report)).toContain('расхождений в diff: 4');
+      expect(formatReport(report, point)).toContain('расхождений в diff: 4');
       expect(report.unregistered).toEqual([]);
       expect(report.stale).toEqual([]);
       expect(report.resurrected).toEqual([]);
