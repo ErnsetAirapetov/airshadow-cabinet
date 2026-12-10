@@ -56,19 +56,20 @@ const FORM_UPSTREAM = 'src/components/subscription/purchase/TariffPurchaseForm.t
 /**
  * Расхождения копии формы покупки с апстримом v1.83.0 — закрытый перечень.
  *
- * Каждый фрагмент обязан находиться в нормализованном апстриме РОВНО ОДИН раз.
+ * Каждый фрагмент обязан находиться в нормализованном апстриме РОВНО ОДНУ РАЗ.
  *
  *  1. правки #71 — владелец: подпись срока по общему правилу
  *     (`formatPeriodLabel`) и своя сетка сроков, заменённая общим
  *     `PeriodOptionList`;
- *  2. выбор устройств и его серверный котир (задача #83);
- *  3. новые функции покупки (Cashera, PayHot, CisPay, регулярные котировки,
- *     managed-подписи в форме): вне #81; #84 не включает форму покупки.
+ *  2. вне #81/#84: новые кнопки оплаты (Cashera, PayHot, CisPay) и их
+ *     регулярные котировки/пропсы, managed-лейблы трафика (#84 в форму
+ *     покупки не входит; Cashera — новая кнопка, не эта задача);
+ *  3. выбор устройств и серверный котир (`previewTariffPurchase`,
+ *     `TariffDeviceSelector`, регулярные котировки Platega/Lava с selection)
+ *     ПОРТИРОВаны задачей #83 — расхождением больше не являются.
  *
- * ⚠️ Идемпотентность существующей покупки, точные цены и доступность
- * произвольного срока, предвыбор выгодного периода унаследованы. Сравнение
- * полное: любое иное расхождение копии — или правка апстрима внутри
- * перечисленного — краснеет.
+ * ⚠️ Сравнение полное: любое иное расхождение копии — или правка апстрима
+ * внутри перечисленного — краснеет.
  */
 const FORM_EDITS: { name: string; from: string; to: string }[] = [
   {
@@ -77,13 +78,8 @@ const FORM_EDITS: { name: string; from: string; to: string }[] = [
     to: '',
   },
   {
-    name: '#83 и вне #81/#84: импорты котировок устройств и регулярных котировок (useQueries, useQuery)',
-    from: `useQueries, useQuery, useQueryClient } from '<react-query>'; import { useAuthStore } from '<auth>'; import { Skeleton, SkeletonGroup } from '<skeleton>'; import { TariffDeviceSelector } from '<TariffDeviceSelector>';`,
-    to: `useQueryClient } from '<react-query>';`,
-  },
-  {
-    name: '#71 и #83: импорты списка сроков и обёртка цены на время котировки',
-    from: `{ getMonthlyPriceKopeks } from '<pricing>'; import { pickBestValue } from '<bestValue>'; import InsufficientBalancePrompt from '<InsufficientBalancePrompt>'; import type { Tariff, TariffPeriod } from '<types>'; import { BestValueBadge, bestValueFrame } from '<BestValueBadge>'; function PurchasePrice({ loading, children }: { loading: boolean; children: string }) { return ( <span className="relative inline-grid shrink-0 whitespace-nowrap tabular-nums align-middle"> <span aria-hidden={loading || undefined} className={loading ? 'invisible' : undefined}> {children} </span> {loading && children.trim() && <Skeleton className="absolute inset-0 h-full w-full" />} </span> ); }`,
+    name: '#71: импорты общего списка сроков; вне #81/#84: помесячная цена и плашка выгоды копии не нужны',
+    from: `{ getMonthlyPriceKopeks } from '<pricing>'; import { pickBestValue } from '<bestValue>'; import InsufficientBalancePrompt from '<InsufficientBalancePrompt>'; import type { Tariff, TariffPeriod } from '<types>'; import { BestValueBadge, bestValueFrame } from '<BestValueBadge>';`,
     to: `{ pickBestValue } from '<bestValue>'; import InsufficientBalancePrompt from '<InsufficientBalancePrompt>'; import { PeriodOptionList } from '<PeriodOptionList>'; import { formatPeriodLabel } from '<periodLabel>'; import type { Tariff, TariffPeriod } from '<types>';`,
   },
   {
@@ -97,99 +93,29 @@ const FORM_EDITS: { name: string; from: string; to: string }[] = [
     to: '',
   },
   {
-    name: 'отложено #83: поле devices в ref идемпотентности покупки',
-    from: `string; devices?: { selected_device_limit: number; quote_id: string };`,
-    to: `string`,
-  },
-  {
     name: '#71: помощник подписи срока рядом с помощником цены',
     from: `const [selectedTariffPeriod, setSelectedTariffPeriod]`,
     to: `const periodLabel = (days: number) => formatPeriodLabel(days, (key, params) => t(key, params)); const [selectedTariffPeriod, setSelectedTariffPeriod]`,
   },
   {
-    name: 'отложено #83: состояние выбора устройств и валидности ввода',
-    from: `const [selectedDevices, setSelectedDevices] = useState<number | undefined>(); const [deviceInputValid, setDeviceInputValid] = useState(true); const quoteUserId = useAuthStore((state) => state.user?.id);`,
+    name: 'вне #81/#84: регулярные котировки только Platega/Lava (Cashera не заведена)',
+    from: `const recurrentProviders = ['platega', 'lava', 'cashera'] as const;`,
+    to: `const recurrentProviders = ['platega', 'lava'] as const;`,
+  },
+  {
+    name: 'вне #81/#84: включение регулярных котировок без Cashera',
+    from: `[sbpPurchaseEnabled, lavaPurchaseEnabled, casheraPurchaseEnabled][index],`,
+    to: `[sbpPurchaseEnabled, lavaPurchaseEnabled][index],`,
+  },
+  {
+    name: 'вне #81/#84: мутация и кнопка покупки Cashera',
+    from: `const casheraPurchaseMutation = useMutation({ mutationFn: async () => { const selection = await recurrentSelection(2); return selection ? subscriptionApi.purchaseWithCasheraRecurring(tariff.id, subscriptionId, selection) : subscriptionApi.purchaseWithCasheraRecurring(tariff.id, subscriptionId); }, onError: (error) => recurrentError(2, error), onSuccess: (data) => { if (data.redirect_url) { openPaymentUrl(data.redirect_url, platform, openLink); } queryClient.invalidateQueries({ queryKey: ['subscription'] }); queryClient.invalidateQueries({ queryKey: ['purchase-options'] }); queryClient.invalidateQueries({ queryKey: ['subscriptions-list'] }); queryClient.invalidateQueries({ queryKey: ['cashera-recurring', data.subscription_id] }); navigate('/subscriptions', { replace: true }); }, }); const casheraPurchaseButton = casheraPurchaseEnabled && deviceQuote?.purchase_kind !== 'trial_conversion' && ( <> <button onClick={() => casheraPurchaseMutation.mutate()} disabled={ casheraPurchaseMutation.isPending || purchaseMutation.isPending || recurrentBlocked(2) } className="mt-2 w-full rounded-xl border border-accent-500/40 bg-accent-500/10 py-3 text-sm font-medium text-accent-400 transition-colors hover:bg-accent-500/20 disabled:opacity-50" > {casheraPurchaseMutation.isPending ? ( <span className="flex items-center justify-center gap-2"> <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> {t('common.loading')} </span> ) : ( t('subscription.casheraRecurring.purchaseButton') )} </button> <div className="mt-1.5 text-center text-[11px] text-dark-500"> {t('subscription.casheraRecurring.purchaseHint')} {recurrentPrice(2)} </div> {casheraPurchaseMutation.isError && ( <div className="mt-2 text-center text-sm text-error-400"> {getErrorMessage(casheraPurchaseMutation.error)} </div> )} </> );`,
     to: '',
   },
   {
-    name: 'отложено #83: серверный котир тарифа (deviceQuoteQuery), quoteBlocked и dailyPriceChanges; retry-подпись копии — без устройств',
-    from: `devicePreviewEnabled = Boolean(tariff.purchase_device_selection_supported); const deviceQuoteQuery = useQuery({ queryKey: [ 'tariff-device-quote', quoteUserId, tariff.id, subscriptionId, quoteDays, quoteTraffic, selectedDevices, ], queryFn: () => subscriptionApi.previewTariffPurchase({ tariff_id: tariff.id, period_days: quoteDays, traffic_gb: quoteTraffic, subscription_id: subscriptionId, selected_device_limit: selectedDevices, }), enabled: devicePreviewEnabled, retry: false, staleTime: 0, gcTime: 0, placeholderData: (previous, query) => query?.queryKey[1] === quoteUserId && query?.queryKey[2] === tariff.id && query?.queryKey[3] === subscriptionId ? previous : undefined, }); const deviceQuote = devicePreviewEnabled ? deviceQuoteQuery.data : undefined; useEffect(() => { if ( deviceQuote?.device_selection.selectable && selectedDevices === undefined && !deviceQuoteQuery.isPlaceholderData ) { setSelectedDevices(deviceQuote.device_selection.effective_limit); } }, [deviceQuote, deviceQuoteQuery.isPlaceholderData, selectedDevices]); const quoteBlocked = devicePreviewEnabled && (deviceQuoteQuery.isFetching || deviceQuoteQuery.isPlaceholderData || !deviceQuote || deviceQuoteQuery.isError || (deviceQuote.device_selection.selectable && selectedDevices === undefined)); const dailyPriceChanges = deviceQuote?.next_daily_charge_kopeks != null && deviceQuote.next_daily_charge_kopeks !== deviceQuote.total_kopeks; const retryUncertainCheckout = uncertainCheckout && checkoutAttempt.current?.signature === JSON.stringify([tariff.id, quoteDays, quoteTraffic, subscriptionId, selectedDevices]); const purchaseMutation = useMutation({ mutationFn: async () => { checkoutRequestSent.current = false; if (retryUncertainCheckout && checkoutAttempt.current && deviceInputValid) { checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff( tariff.id, quoteDays, quoteTraffic, subscriptionId, checkoutAttempt.current.id, checkoutAttempt.current.devices, ); } if (quoteBlocked || !deviceInputValid) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (deviceQuote && Date.parse(deviceQuote.expires_at) <= Date.now()) { await deviceQuoteQuery.refetch(); throw new Error(t('subscription.purchaseDevices.reviewPrice'));`,
-    to: `retryUncertainCheckout = uncertainCheckout && checkoutAttempt.current?.signature === JSON.stringify([tariff.id, quoteDays, quoteTraffic, subscriptionId]); const purchaseMutation = useMutation({ mutationFn: async () => { checkoutRequestSent.current = false; if (retryUncertainCheckout && checkoutAttempt.current) { checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff( tariff.id, quoteDays, quoteTraffic, subscriptionId, checkoutAttempt.current.id, );`,
-  },
-  {
-    name: 'отложено #83: условие «без превью» в суточной ветке (копия: суточная покупка без ключа, как upstream-ветка без превью)',
-    from: `(isDailyTariff && !devicePreviewEnabled) { checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff(tariff.id, days, trafficGb, subscriptionId); } const signature = JSON.stringify([ tariff.id, days, trafficGb, subscriptionId, selectedDevices, ]);`,
-    to: `(isDailyTariff) { checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff(tariff.id, days, trafficGb, subscriptionId); } const signature = JSON.stringify([tariff.id, days, trafficGb, subscriptionId]);`,
-  },
-  {
-    name: 'отложено #83: прокидка devices в вызовы покупки',
-    from: `checkoutAttempt.current.devices = selectedDevices !== undefined && deviceQuote ? { selected_device_limit: selectedDevices, quote_id: deviceQuote.quote_id } : undefined; checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff( tariff.id, days, trafficGb, subscriptionId, checkoutAttempt.current.id, checkoutAttempt.current.devices,`,
-    to: `checkoutRequestSent.current = true; return subscriptionApi.purchaseTariff( tariff.id, days, trafficGb, subscriptionId, checkoutAttempt.current.id,`,
-  },
-  {
-    name: 'отложено #83: рефетч котира на 4xx-ошибке покупки',
-    from: `if (devicePreviewEnabled && status !== undefined && status < 500) deviceQuoteQuery.refetch();`,
-    to: '',
-  },
-  {
-    name: 'вне #81/#84: регулярные котировки покупки (recurrentQuotes, selection, price, error)',
-    from: `recurrentSelectionEnabled = devicePreviewEnabled && Boolean(deviceQuote?.device_selection.selectable || deviceQuote?.recurrent_checkout_pending) && deviceQuote?.purchase_kind !== 'trial_conversion'; const recurrentDeviceLimit = selectedDevices ?? deviceQuote?.device_selection.effective_limit; const recurrentProviders = ['platega', 'lava', 'cashera'] as const; const recurrentQuotes = useQueries({ queries: recurrentProviders.map((provider, index) => ({ queryKey: [ 'tariff-recurrent-quote', quoteUserId, provider, tariff.id, subscriptionId, recurrentDeviceLimit, ], queryFn: () => subscriptionApi.previewRecurrentPurchase( provider, tariff.id, subscriptionId, recurrentDeviceLimit, ), enabled: recurrentSelectionEnabled && !quoteBlocked && [sbpPurchaseEnabled, lavaPurchaseEnabled, casheraPurchaseEnabled][index], retry: false, staleTime: 0, gcTime: 0, })), }); const recurrentAttempts = useRef< Record< number, { signature: string; amount_kopeks: number; charge_days: number; selection: { selected_device_limit: number; quote_id: string; checkout_id: string }; } > >( ); const uncertainRecurrent = useRef<Record<number, boolean>>( ); const recurrentSignature = JSON.stringify([tariff.id, subscriptionId, recurrentDeviceLimit]); const canRetryRecurrent = (index: number) => deviceInputValid && uncertainRecurrent.current[index] && recurrentAttempts.current[index]?.signature === recurrentSignature; const recurrentError = (index: number, error: unknown) => { const status = (error as { response?: { status?: number } }).response?.status; uncertainRecurrent.current[index] = status === undefined || status >= 500; if (!uncertainRecurrent.current[index]) { delete recurrentAttempts.current[index]; recurrentQuotes[index].refetch(); } }; const recurrentBlocked = (index: number) => !canRetryRecurrent(index) && ((devicePreviewEnabled && quoteBlocked) || (recurrentSelectionEnabled && (quoteBlocked || !deviceInputValid || recurrentQuotes[index].isFetching || !recurrentQuotes[index].data || recurrentQuotes[index].isError))); const recurrentSelection = async (index: number) => { if (canRetryRecurrent(index) && deviceInputValid) return recurrentAttempts.current[index].selection; if (!recurrentSelectionEnabled) return undefined; if (recurrentBlocked(index)) throw new Error(t('subscription.purchaseDevices.waitForPrice')); const quote = recurrentQuotes[index].data; if (!quote) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (Date.parse(quote.expires_at) <= Date.now()) { await recurrentQuotes[index].refetch(); throw new Error(t('subscription.purchaseDevices.reviewPrice')); } const signature = recurrentSignature; if (recurrentAttempts.current[index]?.signature !== signature) recurrentAttempts.current[index] = { signature, amount_kopeks: quote.amount_kopeks, charge_days: quote.charge_days, selection: { selected_device_limit: quote.selected_device_limit, quote_id: quote.quote_id, checkout_id: quote.checkout_id ?? crypto.randomUUID(), }, }; return recurrentAttempts.current[index].selection; }; const recurrentPrice = (index: number) => recurrentSelectionEnabled && ( <div className="mt-1.5 flex min-h-10 items-center justify-center text-center text-xs text-dark-400" aria-live="polite" > {canRetryRecurrent(index) ? ( t('subscription.purchaseDevices.recurringPrice', { price: formatPrice(recurrentAttempts.current[index].amount_kopeks), days: recurrentAttempts.current[index].charge_days, }) ) : recurrentQuotes[index].isError ? ( <button className="btn-ghost" onClick={() => recurrentQuotes[index].refetch()}> {t('subscription.purchaseDevices.priceUnavailable')} · {t('common.retry')} </button> ) : recurrentBlocked(index) ? ( t('subscription.purchaseDevices.waitForPrice') ) : ( t('subscription.purchaseDevices.recurringPrice', { price: formatPrice(recurrentQuotes[index].data?.amount_kopeks ?? 0), days: recurrentQuotes[index].data?.charge_days, }) )} </div> ); const sbpPurchaseMutation = useMutation({ mutationFn: async () => { const selection = await recurrentSelection(0); return selection ? subscriptionApi.purchaseWithSbpRecurring(tariff.id, subscriptionId, selection) : subscriptionApi.purchaseWithSbpRecurring(tariff.id, subscriptionId); }, onError: (error) => recurrentError(0, error),`,
-    to: `sbpPurchaseMutation = useMutation({ mutationFn: () => subscriptionApi.purchaseWithSbpRecurring(tariff.id, subscriptionId),`,
-  },
-  {
-    name: 'вне #81/#84: условие показа sbp-кнопки от purchase_kind регулярной покупки',
-    from: `deviceQuote?.purchase_kind !== 'trial_conversion' && ( <> <button onClick={() => sbpPurchaseMutation.mutate()} disabled={ sbpPurchaseMutation.isPending || purchaseMutation.isPending || recurrentBlocked(0) }`,
-    to: `( <> <button onClick={() => sbpPurchaseMutation.mutate()} disabled={sbpPurchaseMutation.isPending || purchaseMutation.isPending}`,
-  },
-  {
-    name: 'вне #81/#84: подпись регулярной цены покупки',
-    from: `{recurrentPrice(0)}`,
-    to: '',
-  },
-  {
-    name: 'вне #81/#84: колбэк регулярного выбора для lava (адресат subscriptionId унаследован)',
-    from: `async () => { const selection = await recurrentSelection(1); return selection ? subscriptionApi.purchaseWithLavaRecurring(tariff.id, subscriptionId, selection) : subscriptionApi.purchaseWithLavaRecurring(tariff.id, subscriptionId); }, onError: (error) => recurrentError(1, error),`,
-    to: `() => subscriptionApi.purchaseWithLavaRecurring(tariff.id, subscriptionId),`,
-  },
-  {
-    name: 'вне #81/#84: условие lava-кнопки от purchase_kind регулярной покупки',
-    from: `deviceQuote?.purchase_kind !== 'trial_conversion' && ( <> <button onClick={() => lavaPurchaseMutation.mutate()} disabled={ lavaPurchaseMutation.isPending || purchaseMutation.isPending || recurrentBlocked(1) }`,
-    to: `( <> <button onClick={() => lavaPurchaseMutation.mutate()} disabled={lavaPurchaseMutation.isPending || purchaseMutation.isPending}`,
-  },
-  {
-    name: 'вне #81/#84: кнопка покупки Cashera и подпись регулярной цены Lava',
-    from: `{recurrentPrice(1)} </div> {lavaPurchaseMutation.isError && ( <div className="mt-2 text-center text-sm text-error-400"> {getErrorMessage(lavaPurchaseMutation.error)} </div> )} </> ); const casheraPurchaseMutation = useMutation({ mutationFn: async () => { const selection = await recurrentSelection(2); return selection ? subscriptionApi.purchaseWithCasheraRecurring(tariff.id, subscriptionId, selection) : subscriptionApi.purchaseWithCasheraRecurring(tariff.id, subscriptionId); }, onError: (error) => recurrentError(2, error), onSuccess: (data) => { if (data.redirect_url) { openPaymentUrl(data.redirect_url, platform, openLink); } queryClient.invalidateQueries({ queryKey: ['subscription'] }); queryClient.invalidateQueries({ queryKey: ['purchase-options'] }); queryClient.invalidateQueries({ queryKey: ['subscriptions-list'] }); queryClient.invalidateQueries({ queryKey: ['cashera-recurring', data.subscription_id] }); navigate('/subscriptions', { replace: true }); }, }); const casheraPurchaseButton = casheraPurchaseEnabled && deviceQuote?.purchase_kind !== 'trial_conversion' && ( <> <button onClick={() => casheraPurchaseMutation.mutate()} disabled={ casheraPurchaseMutation.isPending || purchaseMutation.isPending || recurrentBlocked(2) } className="mt-2 w-full rounded-xl border border-accent-500/40 bg-accent-500/10 py-3 text-sm font-medium text-accent-400 transition-colors hover:bg-accent-500/20 disabled:opacity-50" > {casheraPurchaseMutation.isPending ? ( <span className="flex items-center justify-center gap-2"> <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> {t('common.loading')} </span> ) : ( t('subscription.casheraRecurring.purchaseButton') )} </button> <div className="mt-1.5 text-center text-[11px] text-dark-500"> {t('subscription.casheraRecurring.purchaseHint')} {recurrentPrice(2)} </div> {casheraPurchaseMutation.isError && ( <div className="mt-2 text-center text-sm text-error-400"> {getErrorMessage(casheraPurchaseMutation.error)}`,
-    to: `</div> {lavaPurchaseMutation.isError && ( <div className="mt-2 text-center text-sm text-error-400"> {getErrorMessage(lavaPurchaseMutation.error)}`,
-  },
-  {
-    name: '#83 и вне #81/#84: выбор устройств и managed-подпись трафика в форме покупки',
-    from: `text-dark-200"> {tariffTrafficLabel(tariff.traffic_limit_gb, t)} </span> </div> <div> <span className="text-dark-500">{t('subscription.devices')}:</span> <span className="ml-2 text-dark-200"> {(selectedDevices ?? deviceQuote?.device_selection.effective_limit ?? tariff.device_limit) === 0 ? '∞' : (selectedDevices ?? deviceQuote?.device_selection.effective_limit ?? tariff.device_limit)} {!deviceQuote && tariff.extra_devices_count > 0 && ( <span className="ml-1 text-xs text-accent-400"> (+{tariff.extra_devices_count}) </span> )} </span> </div> </div> </div> {devicePreviewEnabled && !deviceQuote && !deviceQuoteQuery.isError && ( <SkeletonGroup className="rounded-xl border border-dark-700/50 bg-dark-800/30 p-4"> <span className="mb-3 block text-sm font-medium text-dark-100"> {t('subscription.purchaseDevices.title')} </span> <Skeleton className="h-11 w-full rounded-xl" /> <div className="mt-3 space-y-1 text-xs leading-5 text-dark-400"> <p> {(tariff.base_device_limit ?? tariff.device_limit) === 0 ? t('subscription.purchaseDevices.unlimitedReason') : t('subscription.purchaseDevices.includedReason', { count: tariff.base_device_limit ?? tariff.device_limit, })} </p> <p>{t('subscription.purchaseDevices.loadingLimits')}</p> </div> </SkeletonGroup> )} {deviceQuote?.device_selection.selectable && ( <TariffDeviceSelector value={selectedDevices ?? deviceQuote.device_selection.effective_limit} min={ deviceQuote.device_selection.min_limit ?? deviceQuote.device_selection.included_limit } max={ deviceQuote.device_selection.max_limit ?? deviceQuote.device_selection.effective_limit } included={deviceQuote.device_selection.included_limit} disabled={purchaseMutation.isPending} onChange={setSelectedDevices} onValidityChange={setDeviceInputValid} /> )} {deviceQuote && !deviceQuote.device_selection.selectable && ( <div className="rounded-xl border border-dark-700/50 bg-dark-800/30 p-4"> <div className="flex min-h-11 flex-wrap items-center justify-between gap-3"> <span className="text-sm font-medium text-dark-100"> {t('subscription.purchaseDevices.title')} </span> <span className="text-lg font-medium tabular-nums text-dark-100"> {deviceQuote.device_selection.effective_limit === 0 ? t('subscription.purchaseDevices.unlimitedLabel') : deviceQuote.device_selection.effective_limit} </span> </div> <p className="mt-3 text-xs leading-5 text-dark-400"> {t( \`subscription.purchaseDevices.\${deviceQuote.device_selection.reason === 'unlimited_devices' ? 'unlimitedReason' : deviceQuote.device_selection.reason === 'existing_paid_subscription' ? 'renewalReason' : 'fixedReason'}\`, { count: deviceQuote.device_selection.included_limit }, )} </p> </div> )} {deviceQuoteQuery.isError && devicePreviewEnabled && ( <div role="alert" className="text-sm text-error-400"> {t('subscription.purchaseDevices.priceUnavailable')}{' '} <button type="button" className="btn-ghost" onClick={() => deviceQuoteQuery.refetch()}> {t('common.retry')} </button> </div> )}`,
-    to: `text-dark-200">{tariff.traffic_limit_label}</span> </div> <div> <span className="text-dark-500">{t('subscription.devices')}:</span> <span className="ml-2 text-dark-200"> {tariff.device_limit === 0 ? '∞' : tariff.device_limit} {tariff.extra_devices_count > 0 && ( <span className="ml-1 text-xs text-accent-400"> (+{tariff.extra_devices_count}) </span> )} </span> </div> </div> </div>`,
-  },
-  {
-    name: 'отложено #83: подписи первого/следующего списания суточного тарифа (зависят от котира)',
-    from: `{t( dailyPriceChanges ? 'subscription.dailyPurchase.firstCharge' : 'subscription.dailyPurchase.costPerDay', )} </div> <div className="text-3xl font-bold text-accent-400"> <PurchasePrice loading={quoteBlocked}> {formatPrice(deviceQuote?.total_kopeks ?? dailyQuote?.price ?? 0)} </PurchasePrice> </div> {devicePreviewEnabled && ( <div className="mt-2 min-h-5 text-sm leading-5 text-dark-400" aria-live="polite"> <span role="status" className="sr-only"> {quoteBlocked ? t('common.loading') : null} </span> <PurchasePrice loading={quoteBlocked}> {dailyPriceChanges && deviceQuote?.next_daily_charge_kopeks != null ? t('subscription.dailyPurchase.nextCharge', { price: formatPrice(deviceQuote.next_daily_charge_kopeks), }) : '\\u00a0'} </PurchasePrice> </div> )} {!devicePreviewEnabled && dailyQuote?.original`,
-    to: `{t('subscription.dailyPurchase.costPerDay')} </div> <div className="text-3xl font-bold text-accent-400"> {formatPrice(dailyQuote?.price ?? 0)} </div> {dailyQuote?.original`,
-  },
-  {
-    name: 'отложено #83: суточная цена из серверного котира (deviceQuote ?? dailyQuote; копия унаследовала dailyQuote из 9fa8bece)',
-    from: `deviceQuote?.total_kopeks ?? dailyQuote?.price ?? 0; const hasEnoughBalance =`,
-    to: `dailyQuote?.price ?? 0; const hasEnoughBalance =`,
-  },
-  {
-    name: 'отложено #83: блокировка кнопки покупки на время котира (quoteBlocked/deviceInputValid)',
-    from: `disabled={ purchaseMutation.isPending || (quoteBlocked && !retryUncertainCheckout) || !deviceInputValid } className="btn-primary w-full py-3" > {purchaseMutation.isPending ? ( <span className="flex items-center justify-center gap-2"> <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" /> {t('common.loading')} </span> ) : ( t('subscription.dailyPurchase.activate', { price: formatPrice(dailyPrice),`,
-    to: `disabled={purchaseMutation.isPending} className="btn-primary w-full py-3" > {purchaseMutation.isPending ? ( <span className="flex items-center justify-center gap-2"> <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" /> {t('common.loading')} </span> ) : ( t('subscription.dailyPurchase.activate', { price: formatPrice(dailyPrice),`,
-  },
-  {
-    name: 'вне #81/#84: кнопки Cashera/PayHot/CisPay в суточном блоке покупки',
-    from: `{casheraPurchaseButton} {payhotPurchaseEnabled && !useCustomTraffic && ( <PayHotPurchaseButton tariffId={tariff.id} subscriptionId={payhotSubscriptionId} methods={payhotMethods} periodDays={ isDaily ? 1 : useCustomDays ? customDays : selectedTariffPeriod?.days } deviceLimit={recurrentDeviceLimit} disabled={purchaseMutation.isPending || quoteBlocked || !deviceInputValid} /> )} {cispayPurchaseEnabled && !tariff.is_daily && !useCustomTraffic && ( <CisPayPurchaseButton tariffId={tariff.id} subscriptionId={cispaySubscriptionId} periodDays={useCustomDays ? customDays : selectedTariffPeriod?.days} deviceLimit={recurrentDeviceLimit} disabled={purchaseMutation.isPending || quoteBlocked} /> )}`,
-    to: '',
-  },
-  {
-    name: '#71: своя сетка сроков заменена общим компонентом PeriodOptionList',
-    from: `className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3"> {tariff.periods.map((period) => { const promoPeriod = applyPromoDiscount( period.price_kopeks, period.original_price_kopeks, ); const displayDiscount = promoPeriod.percent; const displayOriginal = promoPeriod.original; const displayPrice = promoPeriod.price; const displayPerMonth = getMonthlyPriceKopeks(displayPrice, period.days); const isSelectedPeriod = selectedTariffPeriod?.days === period.days && !useCustomDays; return ( <button key={period.days} onClick={() => { setSelectedTariffPeriod(period); setUseCustomDays(false); }} className={\`relative rounded-xl p-4 text-left transition-all \${ period.is_highlighted ? \`\${bestValueFrame(isSelectedPeriod)} \${isSelectedPeriod ? 'bg-accent-500/10' : 'bg-dark-800/50'}\` : isSelectedPeriod ? 'border border-accent-500 bg-accent-500/10' : 'border border-dark-700/50 bg-dark-800/50 hover:border-dark-600' }\`} > {period.is_highlighted && <BestValueBadge className="mb-2" />} {displayDiscount != null && displayDiscount > 0 && ( <div className={\`absolute -right-2 -top-2 rounded-full px-2 py-0.5 text-xs font-medium text-white \${ promoPeriod.isPromoGroup ? 'bg-success-500' : 'bg-warning-500' }\`} > -{displayDiscount}% </div> )} <div className="text-lg font-semibold text-dark-100">{period.label}</div> <div className="flex flex-wrap items-center gap-x-2"> <span className="whitespace-nowrap font-medium text-accent-400"> {formatPrice(displayPrice)} </span> {displayOriginal && displayOriginal > displayPrice && ( <span className="whitespace-nowrap text-sm text-dark-500 line-through"> {formatPrice(displayOriginal)} </span> )} </div> {displayPerMonth !== null && ( <div className="mt-1 text-xs text-dark-500"> {formatPrice(displayPerMonth)}/{t('subscription.month')} </div> )} </button> ); })} </div> )} {tariff.periods.length === 0 && !useCustomDays && !(tariff.custom_days_enabled && customDayUnitPrice`,
-    to: `className="mb-4"> <PeriodOptionList options={tariff.periods.map((period) => { const promoPeriod = applyPromoDiscount( period.price_kopeks, period.original_price_kopeks, ); return { days: period.days, priceKopeks: promoPeriod.price, originalPriceKopeks: promoPeriod.original, discountPercent: promoPeriod.percent ?? 0, missingKopeks: null, }; })} selectedDays={useCustomDays ? null : (selectedTariffPeriod?.days ?? null)} onSelect={(days) => { const picked = tariff.periods.find((period) => period.days === days); if (picked) setSelectedTariffPeriod(picked); setUseCustomDays(false); }} /> </div> )} {tariff.periods.length === 0 && !useCustomDays && !(tariff.custom_days_enabled && customDayUnitPrice`,
+    name: 'вне #81/#84: managed-лейбл трафика в information-блоке формы',
+    from: `text-dark-200"> {tariffTrafficLabel(tariff.traffic_limit_gb, t)} </span>`,
+    to: `text-dark-200">{tariff.traffic_limit_label}</span>`,
   },
   {
     name: 'вне #81/#84: managed-лейбл дефолтного объёма в форме покупки',
@@ -197,29 +123,34 @@ const FORM_EDITS: { name: string; from: string; to: string }[] = [
     to: `tariff.traffic_limit_label,`,
   },
   {
-    name: 'отложено #83: сумма и старая цена из серверного котира (deviceQuote ?? promo)',
-    from: `deviceQuote?.total_kopeks ?? promoPeriod.price + trafficPrice; const originalTotal = deviceQuote ? deviceQuote.discount_kopeks > 0 ? deviceQuote.total_kopeks + deviceQuote.discount_kopeks : null : promoPeriod.original ? promoPeriod.original + trafficPrice : null; return ( <> {devicePreviewEnabled ? ( <div data-testid="tariff-price-breakdown" className="mb-4 space-y-2 text-sm text-dark-300" aria-busy={quoteBlocked} > <div className="flex justify-between gap-3"> <span>{t('subscription.baseTariff')}</span> <span> <PurchasePrice loading={quoteBlocked}> {formatPrice(deviceQuote?.tariff_cost_kopeks ?? basePeriodPrice)} </PurchasePrice> </span> </div> {(tariff.device_price_kopeks != null || deviceQuote?.device_selection.selectable) && ( <div className="flex justify-between gap-3"> <span> {t('subscription.extraDevices')} ( {deviceQuote ? deviceQuote.device_selection.effective_limit - deviceQuote.device_selection.included_limit : 0} ) </span> <span> <PurchasePrice loading={quoteBlocked} >{\`+\${formatPrice(deviceQuote?.devices_cost_kopeks ?? 0)}\`}</PurchasePrice> </span> </div> )} {tariff.custom_traffic_enabled && ( <div className="flex justify-between gap-3"> <span>{t('subscription.traffic')}</span> <span> <PurchasePrice loading={quoteBlocked} >{\`+\${formatPrice(deviceQuote?.traffic_cost_kopeks ?? 0)}\`}</PurchasePrice> </span> </div> )} </div> ) : ( <div className="mb-4 space-y-2"> {useCustomDays ? ( <div className="flex flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.stepPeriod')}:{' '} {t('subscription.days', { count: customDays })} </span> <div className="flex items-center gap-2 whitespace-nowrap">`,
-    to: `promoPeriod.price + trafficPrice; const originalTotal = promoPeriod.original ? promoPeriod.original + trafficPrice : null; return ( <> <div className="mb-4 space-y-2"> {useCustomDays ? ( <div className="flex justify-between text-sm text-dark-300"> <span> {t('subscription.stepPeriod')}:{' '} {t('subscription.days', { count: customDays })} </span> <div className="flex items-center gap-2">`,
+    name: '#71: своя сетка сроков заменена общим компонентом PeriodOptionList',
+    from: `className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3"> {tariff.periods.map((period) => { const promoPeriod = applyPromoDiscount( period.price_kopeks, period.original_price_kopeks, ); const displayDiscount = promoPeriod.percent; const displayOriginal = promoPeriod.original; const displayPrice = promoPeriod.price; const displayPerMonth = getMonthlyPriceKopeks(displayPrice, period.days); const isSelectedPeriod = selectedTariffPeriod?.days === period.days && !useCustomDays; return ( <button key={period.days} onClick={() => { setSelectedTariffPeriod(period); setUseCustomDays(false); }} className={\`relative rounded-xl p-4 text-left transition-all \${ period.is_highlighted ? \`\${bestValueFrame(isSelectedPeriod)} \${isSelectedPeriod ? 'bg-accent-500/10' : 'bg-dark-800/50'}\` : isSelectedPeriod ? 'border border-accent-500 bg-accent-500/10' : 'border border-dark-700/50 bg-dark-800/50 hover:border-dark-600' }\`} > {period.is_highlighted && <BestValueBadge className="mb-2" />} {displayDiscount != null && displayDiscount > 0 && ( <div className={\`absolute -right-2 -top-2 rounded-full px-2 py-0.5 text-xs font-medium text-white \${ promoPeriod.isPromoGroup ? 'bg-success-500' : 'bg-warning-500' }\`} > -{displayDiscount}% </div> )} <div className="text-lg font-semibold text-dark-100">{period.label}</div> <div className="flex flex-wrap items-center gap-x-2"> <span className="whitespace-nowrap font-medium text-accent-400"> {formatPrice(displayPrice)} </span> {displayOriginal && displayOriginal > displayPrice && ( <span className="whitespace-nowrap text-sm text-dark-500 line-through"> {formatPrice(displayOriginal)} </span> )} </div> {displayPerMonth !== null && ( <div className="mt-1 text-xs text-dark-500"> {formatPrice(displayPerMonth)}/{t('subscription.month')} </div> )} </button> ); })} </div> )} {tariff.periods.length === 0 && !useCustomDays && !(tariff.custom_days_enabled && customDayUnitPrice`,
+    to: `className="mb-4"> <PeriodOptionList options={tariff.periods.map((period) => { const promoPeriod = applyPromoDiscount( period.price_kopeks, period.original_price_kopeks, ); return { days: period.days, priceKopeks: promoPeriod.price, originalPriceKopeks: promoPeriod.original, discountPercent: promoPeriod.percent ?? 0, missingKopeks: null, }; })} selectedDays={useCustomDays ? null : (selectedTariffPeriod?.days ?? null)} onSelect={(days) => { const picked = tariff.periods.find((period) => period.days === days); if (picked) setSelectedTariffPeriod(picked); setUseCustomDays(false); }} /> </div> )} {tariff.periods.length === 0 && !useCustomDays && !(tariff.custom_days_enabled && customDayUnitPrice`,
   },
   {
-    name: '#71 и #83: подпись срока и разметка сводки без котировки',
+    name: '#71: разметка строки произвольного срока в сводке без котировки',
+    from: `useCustomDays ? ( <div className="flex flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.stepPeriod')}:{' '} {t('subscription.days', { count: customDays })} </span> <div className="flex items-center gap-2 whitespace-nowrap">`,
+    to: `useCustomDays ? ( <div className="flex justify-between text-sm text-dark-300"> <span> {t('subscription.stepPeriod')}:{' '} {t('subscription.days', { count: customDays })} </span> <div className="flex items-center gap-2">`,
+  },
+  {
+    name: '#71: подпись срока в строке базы сводки без котировки',
     from: `flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.baseTariff')}: {selectedTariffPeriod.label} </span> <span> {formatPrice(selectedTariffPeriod.base_tariff_price_kopeks)} </span> </div> <div className="flex flex-wrap justify-between gap-x-3`,
     to: `justify-between text-sm text-dark-300"> <span> {t('subscription.baseTariff')}:{' '} {periodLabel(selectedTariffPeriod.days)} </span> <span> {formatPrice(selectedTariffPeriod.base_tariff_price_kopeks)} </span> </div> <div className="flex justify-between`,
   },
   {
-    name: '#71 и #83: подпись периода и разметка его цены в сводке без котировки',
+    name: '#71: подпись периода и разметка его цены в сводке без котировки',
     from: `flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.summary.period', { label: selectedTariffPeriod.label, })} </span> <div className="flex items-center gap-2 whitespace-nowrap">`,
     to: `justify-between text-sm text-dark-300"> <span> {t('subscription.summary.period', { label: periodLabel(selectedTariffPeriod.days), })} </span> <div className="flex items-center gap-2">`,
   },
   {
-    name: '#83: строка трафика в сводке без ветки котировки',
-    from: `flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.summary.traffic', { gb: customTrafficGb })} </span> <span>+{formatPrice(trafficPrice)}</span> </div> )} </div> )} {!devicePreviewEnabled && promoPeriod.percent`,
-    to: `justify-between text-sm text-dark-300"> <span>{t('subscription.summary.traffic', { gb: customTrafficGb })}</span> <span>+{formatPrice(trafficPrice)}</span> </div> )} </div> {promoPeriod.percent`,
+    name: '#71: строка трафика в сводке без котировки',
+    from: `className="flex flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.summary.traffic', { gb: customTrafficGb })} </span> <span>+{formatPrice(trafficPrice)}</span>`,
+    to: `className="flex justify-between text-sm text-dark-300"> <span> {t('subscription.summary.traffic', { gb: customTrafficGb })} </span> <span>+{formatPrice(trafficPrice)}</span>`,
   },
   {
-    name: 'отложено #83: итог со скелетоном котирования',
-    from: `border-t border-dark-700/50 pt-3"> <div className="flex items-center justify-between gap-3"> <span className="font-medium text-dark-100">{t('subscription.total')}</span> <span data-testid="tariff-purchase-total" aria-busy={quoteBlocked} className="inline-block whitespace-nowrap text-2xl font-bold tabular-nums text-accent-400" > <PurchasePrice loading={quoteBlocked}> {formatPrice(totalPrice)} </PurchasePrice> </span> </div> <div className="flex min-h-5 items-center justify-between gap-3 text-xs leading-5 text-dark-400"> <span role="status" className="sr-only"> {quoteBlocked ? t('common.loading') : null} </span> <span className="ms-auto line-through"> {originalTotal ? ( <PurchasePrice loading={quoteBlocked}> {formatPrice(originalTotal)} </PurchasePrice> ) : null} </span> </div> </div> <button onClick={() => purchaseMutation.mutate()} disabled={ purchaseMutation.isPending || (quoteBlocked && !retryUncertainCheckout) || !deviceInputValid }`,
-    to: `flex items-center justify-between border-t border-dark-700/50 pt-2"> <span className="font-medium text-dark-100">{t('subscription.total')}</span> <div className="text-right"> <span className="text-2xl font-bold text-accent-400"> {formatPrice(totalPrice)} </span> {originalTotal && ( <div className="text-sm text-dark-500 line-through"> {formatPrice(originalTotal)} </div> )} </div> </div> <button onClick={() => purchaseMutation.mutate()} disabled={purchaseMutation.isPending}`,
+    name: 'вне #81/#84: кнопки Cashera/PayHot/CisPay в суточном блоке покупки',
+    from: `{casheraPurchaseButton} {payhotPurchaseEnabled && !useCustomTraffic && ( <PayHotPurchaseButton tariffId={tariff.id} subscriptionId={payhotSubscriptionId} methods={payhotMethods} periodDays={ isDaily ? 1 : useCustomDays ? customDays : selectedTariffPeriod?.days } deviceLimit={recurrentDeviceLimit} disabled={purchaseMutation.isPending || quoteBlocked || !deviceInputValid} /> )} {cispayPurchaseEnabled && !tariff.is_daily && !useCustomTraffic && ( <CisPayPurchaseButton tariffId={tariff.id} subscriptionId={cispaySubscriptionId} periodDays={useCustomDays ? customDays : selectedTariffPeriod?.days} deviceLimit={recurrentDeviceLimit} disabled={purchaseMutation.isPending || quoteBlocked} /> )}`,
+    to: '',
   },
   {
     name: 'вне #81/#84: кнопки Cashera/PayHot/CisPay в панели покупки',
