@@ -6,13 +6,14 @@ import { describe, expect, it } from 'vitest';
  * с апстримным оригиналом `src/components/connection/MirrorSelector.tsx` (#82).
  *
  * Копия живёт по правилу канона («Заимствование логики из апстримных
- * components/»): пока она здесь, апстрим может поправить оригинал молча — сборка
- * останется зелёной, а простой режим поедет по-старому. Проверка читает ОБА
- * файла текстом и требует, чтобы несущие ветки оригинала стояли и в копии:
+ * components/»): пока она здесь, апстрим может поправить оригинал молча —
+ * сборка останется зелёной, а простой режим поедет по-старому. Проверка читает
+ * ОБА файла текстом и требует, чтобы несущие ветки оригинала стояли и в копии:
  * гейт пустого списка, состав `options` с «Основной» первым, `select(id || null)`,
- * порог поиска `> 8`, галка текущей опции. Отличия копии легальны ровно два —
- * неймспейс `simple` (`tSimple`/`SIMPLE_NS`) и путь импорта; всё остальное —
- * дрейф, его надо или починить в копии, или осознанно перенести в сторож.
+ * порог поиска `> 8`, галка текущей опции. Легальное отличие копии — только
+ * пути импортов (открытые каталоги вместо закрытого `connection/`) и докстринг;
+ * строки читаются тем же апстримным `t()` — дубль в `src/simple/locales/`
+ * запретил бы `upstreamLocalesDrift.test.ts` (канон, «Локали»).
  */
 
 const ORIGINAL = 'src/components/connection/MirrorSelector.tsx';
@@ -25,12 +26,20 @@ function read(path: string): string {
 const original = read(ORIGINAL);
 const copy = read(COPY);
 
+/** Тело компонента: от экспорта до конца файла — докстринги в сверке не участвуют. */
+function body(source: string): string {
+  const start = source.indexOf('export function MirrorSelector');
+  return start < 0 ? '' : source.slice(start);
+}
+
 describe('разбор удался', () => {
   it('оба файла прочитаны и это селекторы зеркал', () => {
     expect(original.length).toBeGreaterThan(500);
     expect(copy.length).toBeGreaterThan(500);
     expect(original).toContain('export function MirrorSelector');
     expect(copy).toContain('export function MirrorSelector');
+    expect(body(original).length).toBeGreaterThan(500);
+    expect(body(copy).length).toBeGreaterThan(500);
   });
 });
 
@@ -41,9 +50,9 @@ describe('несущие ветки оригинала на месте в коп
   });
 
   it('опции: «Основная» первой, зеркала за ней', () => {
-    expect(original).toContain("{ id: '', label: t(");
+    expect(original).toContain("{ id: '', label: t('subscription.mirrors.primary') }");
+    expect(copy).toContain("{ id: '', label: t('subscription.mirrors.primary') }");
     expect(original).toContain('...selection.mirrors');
-    expect(copy).toContain("{ id: '', label: tSimple(");
     expect(copy).toContain('...selection.mirrors');
   });
 
@@ -68,8 +77,24 @@ describe('несущие ветки оригинала на месте в коп
     expect(copy).toContain('<CheckIcon className="h-4 w-4" />');
   });
 
-  it('копия не отмыкает импорт оригинала и не читает апстримный неймспейс', () => {
+  it('тело копии совпадает с оригиналом — кроме путей импортов и неймспейса строк', () => {
+    // Сильная форма сторожа: после `export function` файлы обязаны совпасть
+    // ПОБАЙТОВО — любое расхождение разметки (а не только перечисленные ветки)
+    // краснеет. Легальных различия нет ни одного: строки апстримные, примитивы
+    // общие, имена одинаковые.
+    expect(body(copy)).toBe(body(original));
+  });
+});
+
+describe('границы', () => {
+  it('копия не импортирует закрытый каталог connection и не дублирует строки в simple-локали', () => {
     expect(copy).not.toContain('@/components/connection/');
-    expect(copy).not.toMatch(/const \{ t \} = useTranslation\(\)/);
+    expect(copy).not.toMatch(/const \{ t: tSimple \} = useTranslation\(SIMPLE_NS\)/);
+    for (const path of ['src/simple/locales/ru.json', 'src/simple/locales/en.json']) {
+      const tree = JSON.parse(read(path)) as { subscription?: { mirrors?: unknown } };
+      // Дубль апстримной строки в наш неймспейс — то, что краснит
+      // upstreamLocalesDrift.test.ts; здесь причина записана у источника копии.
+      expect(tree.subscription?.mirrors, `${path}: subscription.mirrors`).toBeUndefined();
+    }
   });
 });

@@ -135,11 +135,13 @@ describe('границы простого режима не расширены',
     }
   });
 
-  it('копия берёт примитивы из открытых каталогов и привязана к нашему неймспейсу', () => {
-    expect(copy).toContain("import { SIMPLE_NS } from '../../i18n'");
-    expect(copy).toContain('useTranslation(SIMPLE_NS)');
+  it('копия берёт примитивы из открытых каталогов и читает унаследованные строки через t()', () => {
+    // Строки `subscription.mirrors.*` — апстримные (v1.81+), не наши: неймспейс
+    // `simple` их не дублирует (канон, «Локали»; сторож — mirrorSelectorCopy.test.ts).
     expect(copy).toContain("from '@/components/primitives/Popover'");
     expect(copy).toContain("from '@/components/primitives/Command'");
     expect(copy).toContain("from '@/components/icons'");
+    expect(copy).toContain("t('subscription.mirrors.primary')");
+    expect(copy).not.toContain('tSimple');
   });
 });

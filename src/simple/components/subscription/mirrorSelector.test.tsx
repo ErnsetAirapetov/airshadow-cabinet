@@ -5,8 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useSubscriptionMirror } from '@/hooks/useSubscriptionMirror';
 import { safeLocal } from '@/utils/safeStorage';
-import { SIMPLE_NS } from '../../i18n';
-import ru from '../../locales/ru.json';
+import upstreamRu from '../../../locales/ru.json';
 import { MirrorSelector } from './MirrorSelector';
 
 /**
@@ -21,9 +20,10 @@ import { MirrorSelector } from './MirrorSelector';
  * работает, а не пересказывает тесты хука.
  *
  * Рендер — `@testing-library/react` при jsdom (образцы: `src/hooks/useSubscriptionMirror.test.tsx`
- * и `src/simple/i18nNamespace.test.tsx`); переводчик — свой инстанс с НАШИМ
- * бандлом, иначе `tSimple` напечатал бы сырые ключи и проверка labels ничего бы
- * не увидела.
+ * и `src/simple/i18nNamespace.test.tsx`); переводчик — свой инстанс с апстримным
+ * `translation` (те же `subscription.mirrors.*`, что читает компонент в
+ * приложении), иначе он напечатал бы сырые ключи и сверка подписей ничего бы не
+ * увидела.
  */
 
 const auth = vi.hoisted(() => ({ user: { id: 91 } }));
@@ -60,9 +60,10 @@ function appLikeI18n() {
     lng: 'ru',
     fallbackLng: 'ru',
     interpolation: { escapeValue: false },
-    resources: { ru: { translation: {} } },
+    // Тот же неймспейс и те же строки, что читает компонент в приложении:
+    // апстримный `translation` (поддеревo `subscription.mirrors` из v1.81+).
+    resources: { ru: { translation: upstreamRu } },
   });
-  instance.addResourceBundle('ru', SIMPLE_NS, ru, true, true);
   return instance;
 }
 
