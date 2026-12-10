@@ -192,6 +192,10 @@ export function TariffPurchaseForm({
       }
       if (quoteBlocked || !deviceInputValid)
         throw new Error(t('subscription.purchaseDevices.waitForPrice'));
+      // Вне upstream (#83-доработка, ревью Astra раунд 1): непарсящийся
+      // expires_at — невалидный котир, новую покупку не допускаем.
+      if (deviceQuote && !Number.isFinite(Date.parse(deviceQuote.expires_at)))
+        throw new Error(t('subscription.purchaseDevices.waitForPrice'));
       if (deviceQuote && Date.parse(deviceQuote.expires_at) <= Date.now()) {
         await deviceQuoteQuery.refetch();
         throw new Error(t('subscription.purchaseDevices.reviewPrice'));
@@ -316,7 +320,10 @@ export function TariffPurchaseForm({
     uncertainRecurrent.current[index] = status === undefined || status >= 500;
     if (!uncertainRecurrent.current[index]) {
       delete recurrentAttempts.current[index];
-      recurrentQuotes[index].refetch();
+      // Вне upstream (#83-доработка, ревью Astra раунд 1): ручной refetch обходит
+      // `enabled: false` — на тарифе без регулярной котировки 4xx не должен
+      // порождать лишний preview-запрос.
+      if (recurrentSelectionEnabled) recurrentQuotes[index].refetch();
     }
   };
   const recurrentBlocked = (index: number) =>
@@ -327,7 +334,10 @@ export function TariffPurchaseForm({
           !deviceInputValid ||
           recurrentQuotes[index].isFetching ||
           !recurrentQuotes[index].data ||
-          recurrentQuotes[index].isError)));
+          recurrentQuotes[index].isError ||
+          // Вне upstream (#83-доработка): котировка с чужим лимитом устройств
+          // невалидна для текущей выборки — первая отправка запрещена.
+          recurrentQuotes[index].data?.selected_device_limit !== recurrentDeviceLimit)));
   const recurrentSelection = async (index: number) => {
     if (canRetryRecurrent(index) && deviceInputValid)
       return recurrentAttempts.current[index].selection;
@@ -335,10 +345,17 @@ export function TariffPurchaseForm({
     if (recurrentBlocked(index)) throw new Error(t('subscription.purchaseDevices.waitForPrice'));
     const quote = recurrentQuotes[index].data;
     if (!quote) throw new Error(t('subscription.purchaseDevices.waitForPrice'));
-    if (Date.parse(quote.expires_at) <= Date.now()) {
+    // Вне upstream (#83-доработка): непарсящийся expires_at — невалидный котир,
+    // новую покупку не допускаем (у уже отправленной идентичность выше).
+    const quoteExpiry = Date.parse(quote.expires_at);
+    if (!Number.isFinite(quoteExpiry))
+      throw new Error(t('subscription.purchaseDevices.waitForPrice'));
+    if (quoteExpiry <= Date.now()) {
       await recurrentQuotes[index].refetch();
       throw new Error(t('subscription.purchaseDevices.reviewPrice'));
     }
+    if (quote.selected_device_limit !== recurrentDeviceLimit)
+      throw new Error(t('subscription.purchaseDevices.waitForPrice'));
     const signature = recurrentSignature;
     if (recurrentAttempts.current[index]?.signature !== signature)
       recurrentAttempts.current[index] = {

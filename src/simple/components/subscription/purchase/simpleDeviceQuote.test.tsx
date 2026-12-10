@@ -22,7 +22,12 @@ import { PlatformProvider } from '@/platform/PlatformProvider';
  *     ответ после смены ввода не принимается;
  *  4. retry после потери ответа — тот же checkout_id и тот же devices;
  *  5. тариф без поддержки выбора устройств: прежние цена/checkout и НОЛЬ
- *     лишних preview-запросов.
+ *     лишних preview-запросов, 4xx регулярной кнопки не будит котировку;
+ *  6. (доработка ревью Astra, раунд 1) регулярная котировка: совпадение
+ *     лимита разрешает payload с точным выбором, несовпадение не отправляет;
+ *     непарсящийся expires_at не допускает новую покупку; старый ответ,
+ *     доставленный ПОСЛЕ нового при смене ввода, не регрессирует цену,
+ *     выбор и quote_id.
  */
 
 const api = vi.hoisted(() => ({
@@ -145,6 +150,8 @@ async function readyToBuy() {
 }
 
 const transportError = Object.assign(new Error('Network Error'), { isAxiosError: true });
+const statusError = (status: number) =>
+  Object.assign(new Error(`HTTP ${status}`), { isAxiosError: true, response: { status } });
 
 beforeEach(() => {
   window.matchMedia = vi
@@ -155,14 +162,23 @@ beforeEach(() => {
     async (request: { selected_device_limit?: number }) =>
       quote(request.selected_device_limit ?? 1),
   );
-  api.previewRecurrentPurchase.mockImplementation(async () => ({
-    amount_kopeks: 50_000,
-    charge_days: 30,
-    interval: 30,
-    selected_device_limit: 3,
-    quote_id: 'recurrent-quote',
-    expires_at: FUTURE(),
-  }));
+  // Штатная регулярная котировка применяет ровно запрошенный лимит —
+  // несовпадение случается только в отдельных фикстурах ниже.
+  api.previewRecurrentPurchase.mockImplementation(
+    async (
+      _provider: string,
+      _tariffId: number,
+      _subscriptionId: number | undefined,
+      deviceLimit?: number,
+    ) => ({
+      amount_kopeks: 50_000,
+      charge_days: 30,
+      interval: 30,
+      selected_device_limit: deviceLimit ?? 1,
+      quote_id: 'recurrent-quote',
+      expires_at: FUTURE(),
+    }),
+  );
   api.purchaseTariff.mockResolvedValue({ success: true });
   api.purchaseWithSbpRecurring.mockResolvedValue({
     status: 'ok',
@@ -209,20 +225,41 @@ describe('payload: выбранные devices и quote уходят в запр�
     expect(screen.getByTestId('tariff-price-breakdown').textContent).toContain('200');
   });
 
-  it('СБП и Lava уходят с selection из регулярной котировки, checkout_id серверный', async () => {
-    api.previewRecurrentPurchase.mockImplementation(async () => ({
-      amount_kopeks: 50_000,
-      charge_days: 30,
-      interval: 30,
-      selected_device_limit: 3,
-      quote_id: 'recurrent-quote',
-      checkout_id: 'server-checkout',
-      expires_at: FUTURE(),
-    }));
-    show(tariff(), { subscriptionId: 9, sbp: true, lava: true });
+  it('без серверного checkout_id регулярная покупка генерирует UUIDv4', async () => {
+    show(tariff(), { subscriptionId: 9, sbp: true });
     await readyToBuy();
     const sbp = screen.getByRole('button', { name: 'subscription.sbpRecurring.purchaseButton' });
     await waitFor(() => expect((sbp as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(sbp);
+    await waitFor(() => expect(api.purchaseWithSbpRecurring).toHaveBeenCalledTimes(1));
+    expect(String(api.purchaseWithSbpRecurring.mock.calls[0][2].checkout_id)).toMatch(UUIDV4);
+  });
+
+  it('СБП и Lava уходят с selection из регулярной котировки: точный выбор + серверный checkout_id, retry — тот же payload', async () => {
+    api.previewRecurrentPurchase.mockImplementation(
+      async (
+        _provider: string,
+        _tariffId: number,
+        _subscriptionId: number | undefined,
+        deviceLimit?: number,
+      ) => ({
+        amount_kopeks: 50_000,
+        charge_days: 30,
+        interval: 30,
+        selected_device_limit: deviceLimit ?? 1,
+        quote_id: 'recurrent-quote',
+        checkout_id: 'server-checkout',
+        expires_at: FUTURE(),
+      }),
+    );
+    show(tariff(), { subscriptionId: 9, sbp: true, lava: true });
+    await pickDevices(3);
+    await readyToBuy();
+    const sbp = screen.getByRole('button', { name: 'subscription.sbpRecurring.purchaseButton' });
+    await waitFor(() => expect((sbp as HTMLButtonElement).disabled).toBe(false));
+    // котировка запрошена с текущим выбором пользователя
+    expect(api.previewRecurrentPurchase).toHaveBeenCalledWith('platega', 7, 9, 3);
+    api.purchaseWithSbpRecurring.mockRejectedValueOnce(transportError);
     fireEvent.click(sbp);
     await waitFor(() => expect(api.purchaseWithSbpRecurring).toHaveBeenCalledTimes(1));
     expect(api.purchaseWithSbpRecurring.mock.calls[0]).toEqual([
@@ -234,21 +271,50 @@ describe('payload: выбранные devices и quote уходят в запр�
         checkout_id: 'server-checkout',
       },
     ]);
+    // неопределённая уже отправленная попытка: повтор — точный payload и UUID/checkout прежней
+    await waitFor(() => expect((sbp as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(sbp);
+    await waitFor(() => expect(api.purchaseWithSbpRecurring).toHaveBeenCalledTimes(2));
+    expect(api.purchaseWithSbpRecurring.mock.calls[1]).toEqual(
+      api.purchaseWithSbpRecurring.mock.calls[0],
+    );
     const lava = screen.getByRole('button', { name: 'subscription.lavaRecurring.purchaseButton' });
     await waitFor(() => expect((lava as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(lava);
     await waitFor(() => expect(api.purchaseWithLavaRecurring).toHaveBeenCalledTimes(1));
-    expect(api.purchaseWithLavaRecurring.mock.calls[0]?.[2]?.checkout_id).toBe('server-checkout');
+    expect(api.purchaseWithLavaRecurring.mock.calls[0]).toEqual([
+      7,
+      9,
+      {
+        selected_device_limit: 3,
+        quote_id: 'recurrent-quote',
+        checkout_id: 'server-checkout',
+      },
+    ]);
   });
 
-  it('без серверного checkout_id регулярная покупка генерирует UUIDv4', async () => {
-    show(tariff(), { subscriptionId: 9, sbp: true });
+  it('несовпадение лимита в регулярной котировке: СБП и Lava заблокированы и не отправляют', async () => {
+    // сервер применяет другой лимит (3) при выборе пользователя 1 — котировка
+    // невалидна для текущей выборки, первая отправка запрещена
+    api.previewRecurrentPurchase.mockImplementation(async () => ({
+      amount_kopeks: 50_000,
+      charge_days: 30,
+      interval: 30,
+      selected_device_limit: 3,
+      quote_id: 'recurrent-quote',
+      expires_at: FUTURE(),
+    }));
+    show(tariff(), { subscriptionId: 9, sbp: true, lava: true });
     await readyToBuy();
     const sbp = screen.getByRole('button', { name: 'subscription.sbpRecurring.purchaseButton' });
-    await waitFor(() => expect((sbp as HTMLButtonElement).disabled).toBe(false));
+    const lava = screen.getByRole('button', { name: 'subscription.lavaRecurring.purchaseButton' });
+    await waitFor(() => expect(sbp).toBeTruthy());
+    expect((sbp as HTMLButtonElement).disabled).toBe(true);
+    expect((lava as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(sbp);
-    await waitFor(() => expect(api.purchaseWithSbpRecurring).toHaveBeenCalledTimes(1));
-    expect(String(api.purchaseWithSbpRecurring.mock.calls[0][2].checkout_id)).toMatch(UUIDV4);
+    fireEvent.click(lava);
+    expect(api.purchaseWithSbpRecurring).not.toHaveBeenCalled();
+    expect(api.purchaseWithLavaRecurring).not.toHaveBeenCalled();
   });
 });
 
@@ -279,6 +345,57 @@ describe('expires_at и запоздалые ответы (#83)', () => {
     expect((buy as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(buy);
     expect(api.purchaseTariff).not.toHaveBeenCalled();
+  });
+
+  it('непарсящийся expires_at: котир невалиден, новая покупка не допускается', async () => {
+    api.previewTariffPurchase.mockImplementation(
+      async (request: { selected_device_limit?: number }) =>
+        quote(request.selected_device_limit ?? 1, { expires_at: 'не-дата' }),
+    );
+    show(tariff(), {});
+    const buy = await readyToBuy();
+    fireEvent.click(buy);
+    await waitFor(() =>
+      expect(screen.getByText('subscription.purchaseDevices.waitForPrice')).toBeTruthy(),
+    );
+    expect(api.purchaseTariff).not.toHaveBeenCalled();
+  });
+
+  it('старый ответ после смены ввода приходит позже нового — цена, выбор и quote_id не регрессируют', async () => {
+    const pending = new Map<number | undefined, (value: unknown) => void>();
+    api.previewTariffPurchase.mockImplementation(
+      (request: { selected_device_limit?: number }) =>
+        new Promise((resolve) => {
+          pending.set(request.selected_device_limit, resolve as (value: unknown) => void);
+        }),
+    );
+    show(tariff(), {});
+    // старт: запрос без лимита → эффект применяет effective_limit=1 → новый запрос
+    const resolveStart = pending.get(undefined);
+    expect(resolveStart).toBeTruthy();
+    resolveStart?.(quote(1));
+    await waitFor(() => expect(pending.has(1)).toBe(true));
+    pending.get(1)?.(quote(1));
+    const buy = await readyToBuy();
+    // два изменения ввода подряд: запрос на 4 завис, ответ на 5 доставлен первым
+    await pickDevices(4);
+    await waitFor(() => expect(pending.has(4)).toBe(true));
+    await pickDevices(5);
+    await waitFor(() => expect(pending.has(5)).toBe(true));
+    pending.get(5)?.(quote(5));
+    await waitFor(() =>
+      expect(screen.getByTestId('tariff-purchase-total').textContent).toContain('700'),
+    );
+    // старый ответ доставлен ПОСЛЕ нового — он не должен ничего перечеркнуть
+    pending.get(4)?.(quote(4));
+    expect(screen.getByTestId('tariff-purchase-total').textContent).toContain('700');
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('5');
+    fireEvent.click(buy);
+    await waitFor(() => expect(api.purchaseTariff).toHaveBeenCalledTimes(1));
+    expect(api.purchaseTariff.mock.calls[0][5]).toEqual({
+      selected_device_limit: 5,
+      quote_id: 'quote-5',
+    });
   });
 });
 
@@ -330,5 +447,35 @@ describe('тариф без выбора устройств (#83 не трога
     expect(args[5]).toBeUndefined();
     expect(api.previewTariffPurchase).not.toHaveBeenCalled();
     expect(api.previewRecurrentPurchase).not.toHaveBeenCalled();
+  });
+
+  it('4xx СБП на обычном тарифе не порождает запросов котировки', async () => {
+    api.purchaseWithSbpRecurring.mockRejectedValueOnce(statusError(400));
+    show(tariff({ purchase_device_selection_supported: false }), {
+      subscriptionId: 9,
+      sbp: true,
+      lava: true,
+    });
+    const sbp = screen.getByRole('button', { name: 'subscription.sbpRecurring.purchaseButton' });
+    await waitFor(() => expect((sbp as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(sbp);
+    await waitFor(() => expect(api.purchaseWithSbpRecurring).toHaveBeenCalledTimes(1));
+    expect(api.previewRecurrentPurchase).not.toHaveBeenCalled();
+    expect(api.previewTariffPurchase).not.toHaveBeenCalled();
+  });
+
+  it('4xx Lava на обычном тарифе не порождает запросов котировки', async () => {
+    api.purchaseWithLavaRecurring.mockRejectedValueOnce(statusError(400));
+    show(tariff({ purchase_device_selection_supported: false }), {
+      subscriptionId: 9,
+      sbp: true,
+      lava: true,
+    });
+    const lava = screen.getByRole('button', { name: 'subscription.lavaRecurring.purchaseButton' });
+    await waitFor(() => expect((lava as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(lava);
+    await waitFor(() => expect(api.purchaseWithLavaRecurring).toHaveBeenCalledTimes(1));
+    expect(api.previewRecurrentPurchase).not.toHaveBeenCalled();
+    expect(api.previewTariffPurchase).not.toHaveBeenCalled();
   });
 });

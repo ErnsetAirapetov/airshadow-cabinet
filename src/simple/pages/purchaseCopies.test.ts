@@ -72,7 +72,11 @@ const FORM_UPSTREAM = 'src/components/subscription/purchase/TariffPurchaseForm.t
  *     покупки не входит; Cashera — новая кнопка, не эта задача);
  *  3. выбор устройств и серверный котир (`previewTariffPurchase`,
  *     `TariffDeviceSelector`, регулярные котировки Platega/Lava с selection)
- *     ПОРТИРОВаны задачей #83 — расхождением больше не являются.
+ *     ПОРТИРОВаны задачей #83 — расхождением больше не являются;
+ *  4. доработка #83 после ревью Astra (раунд 1): усиление котировок в копии —
+ *     refetch регулярной котировки на 4xx только когда она применима,
+ *     запрет отправки при несовпадении лимита устройств в котировке и при
+ *     непарсящемся `expires_at` (в т.ч. суточная/балансовая ветка).
  *
  * ⚠️ Сравнение полное: любое иное расхождение копии — или правка апстрима
  * внутри перечисленного — краснеет.
@@ -152,6 +156,26 @@ const FORM_EDITS: { name: string; from: string; to: string }[] = [
     name: '#71: строка трафика в сводке без котировки',
     from: `className="flex flex-wrap justify-between gap-x-3 text-sm text-dark-300"> <span> {t('subscription.summary.traffic', { gb: customTrafficGb })} </span> <span>+{formatPrice(trafficPrice)}</span>`,
     to: `className="flex justify-between text-sm text-dark-300"> <span> {t('subscription.summary.traffic', { gb: customTrafficGb })} </span> <span>+{formatPrice(trafficPrice)}</span>`,
+  },
+  {
+    name: 'доработка #83 (ревью Astra, раунд 1): refetch регулярной котировки на 4xx — только когда котировка применима',
+    from: `if (!uncertainRecurrent.current[index]) { delete recurrentAttempts.current[index]; recurrentQuotes[index].refetch(); } };`,
+    to: `if (!uncertainRecurrent.current[index]) { delete recurrentAttempts.current[index]; if (recurrentSelectionEnabled) recurrentQuotes[index].refetch(); } };`,
+  },
+  {
+    name: 'доработка #83 (ревью Astra, раунд 1): невалидна котировка с чужим лимитом устройств — блокировка первой отправки',
+    from: `recurrentQuotes[index].isFetching || !recurrentQuotes[index].data || recurrentQuotes[index].isError)));`,
+    to: `recurrentQuotes[index].isFetching || !recurrentQuotes[index].data || recurrentQuotes[index].isError || recurrentQuotes[index].data?.selected_device_limit !== recurrentDeviceLimit)));`,
+  },
+  {
+    name: 'доработка #83 (ревью Astra, раунд 1): регулярная котировка — запрет при непарсящемся expires_at и при несовпадении лимита',
+    from: `if (!quote) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (Date.parse(quote.expires_at) <= Date.now()) { await recurrentQuotes[index].refetch(); throw new Error(t('subscription.purchaseDevices.reviewPrice')); } const signature = recurrentSignature;`,
+    to: `if (!quote) throw new Error(t('subscription.purchaseDevices.waitForPrice')); const quoteExpiry = Date.parse(quote.expires_at); if (!Number.isFinite(quoteExpiry)) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (quoteExpiry <= Date.now()) { await recurrentQuotes[index].refetch(); throw new Error(t('subscription.purchaseDevices.reviewPrice')); } if (quote.selected_device_limit !== recurrentDeviceLimit) throw new Error(t('subscription.purchaseDevices.waitForPrice')); const signature = recurrentSignature;`,
+  },
+  {
+    name: 'доработка #83 (ревью Astra, раунд 1): котир покупки — непарсящийся expires_at не допускает новую покупку',
+    from: `if (quoteBlocked || !deviceInputValid) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (deviceQuote && Date.parse(deviceQuote.expires_at) <= Date.now()) {`,
+    to: `if (quoteBlocked || !deviceInputValid) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (deviceQuote && !Number.isFinite(Date.parse(deviceQuote.expires_at))) throw new Error(t('subscription.purchaseDevices.waitForPrice')); if (deviceQuote && Date.parse(deviceQuote.expires_at) <= Date.now()) {`,
   },
   {
     name: 'вне #81/#84: кнопки Cashera/PayHot/CisPay в суточном блоке покупки',
