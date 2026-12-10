@@ -6,6 +6,8 @@ import { subscriptionApi } from '@/api/subscription';
 import { getErrorMessage, getInsufficientBalanceError } from '@/utils/subscriptionHelpers';
 import { useCurrency } from '@/hooks/useCurrency';
 import { usePromoDiscount } from '@/hooks/usePromoDiscount';
+import { dailyPriceQuote } from './dailyPrice';
+import { customDaysPrice } from './customDaysPrice';
 import { usePlatform } from '@/platform';
 import { openPaymentUrl } from '@/utils/openPaymentUrl';
 import InsufficientBalancePrompt from '../../InsufficientBalancePrompt';
@@ -62,8 +64,18 @@ export function TariffPurchaseForm({
   const queryClient = useQueryClient();
   const { formatAmount, currencySymbol } = useCurrency();
   const { applyPromoDiscount } = usePromoDiscount();
+  // Та же котировка, что на карточке тарифа: серверная цена + промокод один раз.
+  const dailyQuote = dailyPriceQuote(tariff, applyPromoDiscount);
+  const customDayUnitPrice =
+    tariff.custom_days_pricing?.price_per_day_kopeks ?? tariff.price_per_day_kopeks ?? 0;
   const { openLink, platform } = usePlatform();
   const ref = useRef<HTMLDivElement>(null);
+  // Идемпотентность покупки (upstream v1.82): повтор той же покупки после
+  // потери ответа уходит с тем же checkout_id, другая покупка — с новым.
+  // Выбор устройств и его роль в подписи — #83.
+  const checkoutAttempt = useRef<{ signature: string; id: string } | null>(null);
+  const [uncertainCheckout, setUncertainCheckout] = useState(false);
+  const checkoutRequestSent = useRef(false);
 
   const formatPrice = (kopeks: number) =>
     kopeks === 0
@@ -86,8 +98,28 @@ export function TariffPurchaseForm({
   const [useCustomDays, setUseCustomDays] = useState(false);
   const [useCustomTraffic, setUseCustomTraffic] = useState(false);
 
+  const isDaily = Boolean(tariff.is_daily || tariff.daily_price_kopeks);
+  const quoteDays = isDaily ? 1 : useCustomDays ? customDays : (selectedTariffPeriod?.days ?? 30);
+  const quoteTraffic =
+    useCustomTraffic && tariff.custom_traffic_enabled ? customTrafficGb : undefined;
+  const retryUncertainCheckout =
+    uncertainCheckout &&
+    checkoutAttempt.current?.signature ===
+      JSON.stringify([tariff.id, quoteDays, quoteTraffic, subscriptionId]);
+
   const purchaseMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      checkoutRequestSent.current = false;
+      if (retryUncertainCheckout && checkoutAttempt.current) {
+        checkoutRequestSent.current = true;
+        return subscriptionApi.purchaseTariff(
+          tariff.id,
+          quoteDays,
+          quoteTraffic,
+          subscriptionId,
+          checkoutAttempt.current.id,
+        );
+      }
       const isDailyTariff =
         tariff.is_daily || (tariff.daily_price_kopeks && tariff.daily_price_kopeks > 0);
       const days = isDailyTariff
@@ -102,14 +134,38 @@ export function TariffPurchaseForm({
       // uses it to resolve the exact target row by ID, avoiding the
       // race with concurrent panel webhooks that would otherwise hit
       // the partial UNIQUE on uq_subscriptions_user_tariff_active.
+      // Суточная покупка, как у апстрима без превью-котира, ключа не несёт.
+      if (isDailyTariff) {
+        checkoutRequestSent.current = true;
+        return subscriptionApi.purchaseTariff(tariff.id, days, trafficGb, subscriptionId);
+      }
+      const signature = JSON.stringify([tariff.id, days, trafficGb, subscriptionId]);
+      if (checkoutAttempt.current?.signature !== signature) {
+        // A retry keeps its identity even if the balance was refreshed meanwhile.
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+        checkoutAttempt.current = { signature, id };
+      }
+      checkoutRequestSent.current = true;
       return subscriptionApi.purchaseTariff(
         tariff.id,
         days,
         trafficGb,
-        subscriptionId ?? undefined,
+        subscriptionId,
+        checkoutAttempt.current.id,
       );
     },
+    onError: (error) => {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      // Транспортный сбой или 5xx могут следовать за уже принятой бэком покупки — повтор
+      // обязан уйти с тем же checkout_id.
+      setUncertainCheckout(checkoutRequestSent.current && (status === undefined || status >= 500));
+    },
     onSuccess: () => {
+      setUncertainCheckout(false);
       queryClient.invalidateQueries({ queryKey: ['subscription'] });
       queryClient.invalidateQueries({ queryKey: ['purchase-options'] });
       queryClient.invalidateQueries({ queryKey: ['subscriptions-list'] });
@@ -120,7 +176,7 @@ export function TariffPurchaseForm({
   // СБП-оформление: первое списание = подтверждение привязки в банке; период
   // на форме не участвует — списания идут по каденс-правилу тарифа.
   const sbpPurchaseMutation = useMutation({
-    mutationFn: () => subscriptionApi.purchaseWithSbpRecurring(tariff.id),
+    mutationFn: () => subscriptionApi.purchaseWithSbpRecurring(tariff.id, subscriptionId),
     onSuccess: (data) => {
       if (data.redirect_url) {
         openPaymentUrl(data.redirect_url, platform, openLink);
@@ -161,7 +217,7 @@ export function TariffPurchaseForm({
   );
 
   const lavaPurchaseMutation = useMutation({
-    mutationFn: () => subscriptionApi.purchaseWithLavaRecurring(tariff.id),
+    mutationFn: () => subscriptionApi.purchaseWithLavaRecurring(tariff.id, subscriptionId),
     onSuccess: (data) => {
       if (data.redirect_url) {
         openPaymentUrl(data.redirect_url, platform, openLink);
@@ -249,8 +305,26 @@ export function TariffPurchaseForm({
               {t('subscription.dailyPurchase.costPerDay')}
             </div>
             <div className="text-3xl font-bold text-accent-400">
-              {formatPrice(tariff.daily_price_kopeks || 0)}
+              {formatPrice(dailyQuote?.price ?? 0)}
             </div>
+            {dailyQuote?.original && dailyQuote.original > dailyQuote.price && (
+              <div className="mt-1 flex items-center justify-center gap-2 text-sm">
+                <span className="text-dark-500 line-through">
+                  {formatPrice(dailyQuote.original)}
+                </span>
+                {dailyQuote.percent != null && dailyQuote.percent > 0 && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-xs ${
+                      dailyQuote.isPromoGroup
+                        ? 'bg-success-500/20 text-success-400'
+                        : 'bg-warning-500/20 text-warning-400'
+                    }`}
+                  >
+                    -{dailyQuote.percent}%
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="space-y-2 text-sm text-dark-400">
             <div className="flex items-start gap-2">
@@ -268,7 +342,7 @@ export function TariffPurchaseForm({
           </div>
 
           {(() => {
-            const dailyPrice = tariff.daily_price_kopeks || 0;
+            const dailyPrice = dailyQuote?.price ?? 0;
             const hasEnoughBalance = balanceKopeks !== undefined && dailyPrice <= balanceKopeks;
 
             return (
@@ -419,7 +493,7 @@ export function TariffPurchaseForm({
                         max={tariff.max_days ?? 365}
                         value={customDays}
                         onChange={(e) => setCustomDays(parseInt(e.target.value))}
-                        className="flex-1 accent-accent-500"
+                        className="min-w-0 flex-1 accent-accent-500"
                       />
                       <input
                         type="number"
@@ -437,25 +511,31 @@ export function TariffPurchaseForm({
                             ),
                           )
                         }
-                        className="w-20 rounded-lg border border-dark-600 bg-dark-700 px-3 py-2 text-center text-dark-100"
+                        className="w-20 rounded-lg border border-dark-600 bg-dark-900/50 px-3 py-2 text-center tabular-nums text-dark-100 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/20"
                       />
                     </div>
                     {(() => {
-                      const basePrice = customDays * (tariff.price_per_day_kopeks ?? 0);
-                      const existingOriginal =
-                        tariff.original_price_per_day_kopeks &&
-                        tariff.original_price_per_day_kopeks > (tariff.price_per_day_kopeks ?? 0)
-                          ? customDays * tariff.original_price_per_day_kopeks
-                          : undefined;
+                      const { price: basePrice, original: existingOriginal } = customDaysPrice(
+                        tariff,
+                        customDays,
+                      );
                       const promoCustom = applyPromoDiscount(basePrice, existingOriginal);
                       return (
-                        <div className="flex justify-between text-sm">
+                        <div className="flex flex-wrap justify-between gap-x-3 text-sm">
+                          {/* «/день» — уже в переводе; второй «/» давал «₽//день». */}
                           <span className="text-dark-400">
                             {t('subscription.days', { count: customDays })} ×{' '}
-                            {formatPrice(tariff.price_per_day_kopeks ?? 0)}/
-                            {t('subscription.customDays.perDay')}
+                            <span className="whitespace-nowrap">
+                              {formatPrice(customDayUnitPrice)}
+                              {t('subscription.customDays.perDay')}
+                            </span>
+                            {tariff.extra_devices_count > 0 && (
+                              <span className="block">
+                                + {t('subscription.extraDevices')} ({tariff.extra_devices_count})
+                              </span>
+                            )}
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 whitespace-nowrap">
                             <span className="font-medium text-accent-400">
                               {formatPrice(promoCustom.price)}
                             </span>
@@ -522,16 +602,18 @@ export function TariffPurchaseForm({
                 )}
                 {useCustomTraffic && (
                   <div className="space-y-3">
-                    <div className="flex items-center gap-4">
+                    {/* Ползунок сжимается, поле с «ГБ» — нет: на 360 «ГБ» упиралось
+                        в рамку карточки. */}
+                    <div className="flex items-center gap-3">
                       <input
                         type="range"
                         min={tariff.min_traffic_gb ?? 1}
                         max={tariff.max_traffic_gb ?? 1000}
                         value={customTrafficGb}
                         onChange={(e) => setCustomTrafficGb(parseInt(e.target.value))}
-                        className="flex-1 accent-accent-500"
+                        className="min-w-0 flex-1 accent-accent-500"
                       />
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-2">
                         <input
                           type="number"
                           value={customTrafficGb}
@@ -548,18 +630,20 @@ export function TariffPurchaseForm({
                               ),
                             )
                           }
-                          className="w-20 rounded-lg border border-dark-600 bg-dark-700 px-3 py-2 text-center text-dark-100"
+                          className="w-20 rounded-lg border border-dark-600 bg-dark-900/50 px-3 py-2 text-center tabular-nums text-dark-100 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/20"
                         />
                         <span className="text-dark-400">{t('common.units.gb')}</span>
                       </div>
                     </div>
-                    <div className="flex justify-between text-sm">
+                    <div className="flex flex-wrap justify-between gap-x-3 text-sm">
                       <span className="text-dark-400">
                         {customTrafficGb} {t('common.units.gb')} ×{' '}
-                        {formatPrice(tariff.traffic_price_per_gb_kopeks ?? 0)}/
-                        {t('common.units.gb')}
+                        <span className="whitespace-nowrap">
+                          {formatPrice(tariff.traffic_price_per_gb_kopeks ?? 0)}/
+                          {t('common.units.gb')}
+                        </span>
                       </span>
-                      <span className="font-medium text-accent-400">
+                      <span className="whitespace-nowrap font-medium text-accent-400">
                         +{formatPrice(customTrafficGb * (tariff.traffic_price_per_gb_kopeks ?? 0))}
                       </span>
                     </div>
@@ -573,14 +657,12 @@ export function TariffPurchaseForm({
           {(selectedTariffPeriod || useCustomDays) && (
             <div className="rounded-xl bg-dark-800/50 p-5">
               {(() => {
+                const customQuote = customDaysPrice(tariff, customDays);
                 const basePeriodPrice = useCustomDays
-                  ? customDays * (tariff.price_per_day_kopeks ?? 0)
+                  ? customQuote.price
                   : selectedTariffPeriod?.price_kopeks || 0;
                 const existingPeriodOriginal = useCustomDays
-                  ? tariff.original_price_per_day_kopeks &&
-                    tariff.original_price_per_day_kopeks > (tariff.price_per_day_kopeks ?? 0)
-                    ? customDays * tariff.original_price_per_day_kopeks
-                    : undefined
+                  ? customQuote.original
                   : selectedTariffPeriod?.original_price_kopeks &&
                       selectedTariffPeriod.original_price_kopeks > selectedTariffPeriod.price_kopeks
                     ? selectedTariffPeriod.original_price_kopeks
