@@ -3,9 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { UseMutationResult } from '@tanstack/react-query';
 import TrafficProgressBar from './TrafficProgressBar';
+import { resolveTrafficValueKind } from './trafficView';
 import { useTheme } from '@/hooks/useTheme';
 import { useTrafficZone } from '@/hooks/useTrafficZone';
 import { formatTraffic } from '@/utils/formatTraffic';
+import { hasUnknownManagedTraffic } from '@/utils/trafficAccounting';
+import ManagedTrafficSummary from '../subscription/ManagedTrafficSummary';
 import { getGlassColors } from '@/utils/glassTheme';
 import { CalendarIcon, RefreshIcon, SparklesIcon } from '@/components/icons';
 import type { Subscription } from '@/types';
@@ -21,6 +24,13 @@ import { resolveRenewHref, resolveTimeLeftDisplay } from '../../pages/dashboardS
  * упрощено относительно апстрима: убран индикатор зоны расхода (осталась метка
  * пробного периода), убрана ссылка «Посмотреть подписку», остаток дней
  * кликабелен и ведёт на продление.
+ *
+ * ⚠️ С #84 карточка несёт managed-трафик v1.81–v1.83: признак
+ * «учёт managed, а честного остатка нет» считает общая
+ * `hasUnknownManagedTraffic` (`@/utils/trafficAccounting`), строку сводки —
+ * наша копия `ManagedTrafficSummary`. Неизвестный managed печатает прочерк,
+ * а не безлимит; legacy-подписке `unknownTraffic` не бывает, её вид не
+ * менялся.
  *
  * ⚠️ Порядок блоков перебран в #72 и держится на одном правиле: сверху то, зачем
  * человек пришёл. Метка триала → плитки «Тариф» и «Осталось» → кнопка
@@ -49,6 +59,10 @@ interface SubscriptionCardActiveProps {
     traffic_used_gb: number;
     traffic_used_percent: number;
     is_unlimited: boolean;
+    traffic_accounting_mode?: 'legacy' | 'managed';
+    traffic_remaining_gb?: number | null;
+    base_traffic_remaining_gb?: number | null;
+    next_traffic_refresh_at?: string | null;
   } | null;
   refreshTrafficMutation: UseMutationResult<unknown, unknown, void, unknown>;
   trafficRefreshCooldown: number;
@@ -70,6 +84,12 @@ export default function SubscriptionCardActive({
   const usedPercent = trafficData?.traffic_used_percent ?? subscription.traffic_used_percent;
   const usedGb = trafficData?.traffic_used_gb ?? subscription.traffic_used_gb;
   const isUnlimited = trafficData?.is_unlimited ?? subscription.traffic_limit_gb === 0;
+  // ⚠️ Managed-учёт без честного остатка (#84): признак считает общая
+  // `hasUnknownManagedTraffic` (апстрим, `@/utils/trafficAccounting`) — своей
+  // копии правила канон не заводит. Legacy-подписке он никогда не бывает
+  // истинным: режим там не `managed`, поведение прежних карточек не меняется.
+  const unknownTraffic = hasUnknownManagedTraffic(subscription, trafficData);
+  const trafficValueKind = resolveTrafficValueKind({ unknownTraffic, isUnlimited });
   // Рамка карточки по-прежнему красится зоной расхода — крупная цифра процента
   // ушла (#72), сам сигнал остался.
   const zone = useTrafficZone(usedPercent);
@@ -259,9 +279,14 @@ export default function SubscriptionCardActive({
           </span>
           <div className="flex items-center gap-2">
             <span className="font-mono text-[11px] text-dark-400">
-              {isUnlimited
-                ? formatTraffic(usedGb)
-                : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
+              {/* Значение считает чистая `resolveTrafficValueKind` (#84):
+                  неизвестный managed — прочерк, и он проверяется ПЕРВЫМ,
+                  иначе managed без остатка выглядел бы безлимитом. */}
+              {trafficValueKind === 'unknown'
+                ? '—'
+                : trafficValueKind === 'unlimited'
+                  ? formatTraffic(usedGb)
+                  : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
             </span>
             <button
               onClick={() => refreshTrafficMutation.mutate()}
@@ -284,8 +309,12 @@ export default function SubscriptionCardActive({
           limitGb={subscription.traffic_limit_gb}
           percent={usedPercent}
           isUnlimited={isUnlimited}
+          unknownTraffic={unknownTraffic}
           compact
         />
+        {/* Сводка managed-трафика (#84): у legacy не рисует ничего, у
+            unknown managed печатает прочерки — тот же порядок, что в апстриме. */}
+        <ManagedTrafficSummary subscription={subscription} refreshed={trafficData} />
       </div>
     </div>
   );

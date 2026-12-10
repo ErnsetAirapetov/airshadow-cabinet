@@ -18,9 +18,11 @@ import {
   StarIcon,
 } from '@/components/icons';
 import BentoCard from '@/components/ui/BentoCard';
+import { QRCodeSVG } from 'qrcode.react';
 import { useCurrency } from '@/hooks/useCurrency';
 import { usePromoDiscount } from '@/hooks/usePromoDiscount';
 import { useHaptic, usePlatform } from '@/platform';
+import { useAuthStore } from '@/store/auth';
 import { useCloseOnSuccessNotification } from '@/store/successNotification';
 import type { PaymentMethod, PaymentMethodOption } from '@/types';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -29,6 +31,11 @@ import { checkRateLimit, getRateLimitResetTime, RATE_LIMIT_KEYS } from '@/utils/
 import { getSafeRedirectPath } from '@/utils/safeRedirect';
 import { saveTopUpPendingInfo } from '@/utils/topUpStorage';
 import { BalanceWidget } from '../components/BalanceWidget';
+import PaymentPhoneInput, {
+  isValidPaymentPhone,
+  requiresPaymentPhone,
+} from '../components/PaymentPhoneInput';
+import { resolveEffectiveMinKopeks } from '../components/paymentMethodsState';
 import { resolveTopUpSearch } from './topUpMethodSelectState';
 import {
   resolveInitialAmountRubles,
@@ -61,6 +68,14 @@ import {
  * Stars, `open_url_direct` с определением Telegram-deep-link, панель готового
  * платежа, `saveTopUpPendingInfo` для экрана результата, возврат по `returnTo` и
  * автофокус поля только вне Telegram.
+ *
+ * ⚠️ Задачей #84 унаследован платёжный контракт v1.81–v1.83: email для
+ * `antilopay` (60311a84), телефон SberPay для `payhot` (616b7001, поле —
+ * нашей копией `PaymentPhoneInput`), `qr_payload` с QR на панели готового
+ * платежа (20dcfaff), минимум выбранной под-опции в диапазоне суммы (4a15274c),
+ * имя конфига способа важнее локализованной подписи (74c3f366) и срезание
+ * плавающоточечного шума при ceil. Ветки без этих полей ведут себя как раньше:
+ * контакт рисуется только своему способу, QR — только при `qr_payload` в ответе.
  *
  * ⚠️ Фолбэки обязательны: экран пополнения работает, даже если запрос цен не
  * ответил или все цены отфильтровались диапазоном метода. Тогда кнопки —
@@ -211,12 +226,31 @@ export function SimpleTopUpAmount() {
   };
 
   const initialDisplayAmount = getInitialAmount();
+  // ── Платёжный контракт v1.81–v1.83 (#84), наследуется из апстримного
+  // `src/pages/TopUpAmount.tsx`:
+  //   - `antilopay` требует email покупателя (60311a84): значение —
+  //     введённое человеком, иначе email аккаунта;
+  //   - `payhot` + опция `sberpay` требует телефон (616b7001),
+  //     ввод — нашим `PaymentPhoneInput`, поле сбрасывается при смене
+  //     способа/опции;
+  //   - `qr_payload` в ответе платежа (20dcfaff) — своя панель оплаты
+  //     с QR вместо ухода к провайдеру.
+  const userEmail = useAuthStore((state) => state.user?.email);
+  const [paymentEmail, setPaymentEmail] = useState<string | null>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const customerEmail = paymentEmail ?? userEmail ?? '';
   const [amount, setAmount] = useState(initialDisplayAmount);
   const [error, setError] = useState<string | null>(null);
   const [selectedOption, setSelectedOption] = useState<string | null>(
     getPreferredOptionId(method?.options),
   );
+  const [paymentPhone, setPaymentPhone] = useState('');
+  const needsPaymentPhone = requiresPaymentPhone(method?.id, selectedOption);
+  useEffect(() => {
+    setPaymentPhone('');
+  }, [method?.id, selectedOption]);
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
+  const [qrPayload, setQrPayload] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
   // Canonical RUB amount when the user picked a quick-amount chip. The input shows a
@@ -311,7 +345,9 @@ export function SimpleTopUpAmount() {
       urlAmount: initialAmountRubles,
       periods: subscriptionPeriods,
       applyDiscount,
-      minRubles: method.min_amount_kopeks / 100,
+      // Диапазон с учётом минимума выбранной под-опции (#84), та же чистая
+      // функция, что у заголовка и кнопок ниже.
+      minRubles: resolveEffectiveMinKopeks(method, selectedOption) / 100,
       maxRubles: method.max_amount_kopeks / 100,
     });
 
@@ -327,6 +363,7 @@ export function SimpleTopUpAmount() {
   }, [
     isPricesLoading,
     method,
+    selectedOption,
     initialAmountRubles,
     subscriptionPeriods,
     applyDiscount,
@@ -369,12 +406,31 @@ export function SimpleTopUpAmount() {
       amount_rubles: number;
       status: string;
       expires_at: string | null;
+      qr_payload?: string | null;
     },
     unknown,
     number
   >({
     mutationFn: (amountKopeks: number) => {
       if (!method) throw new Error('Method not loaded');
+      // Контакт способа — 4-м и 5-м аргументом `createTopUp`, как в апстриме
+      // (#84): `antilopay` → email, `payhot`+`sberpay` → телефон.
+      if (method.id === 'antilopay') {
+        return balanceApi.createTopUp(
+          amountKopeks,
+          method.id,
+          selectedOption || undefined,
+          customerEmail.trim(),
+        );
+      }
+      if (needsPaymentPhone)
+        return balanceApi.createTopUp(
+          amountKopeks,
+          method.id,
+          selectedOption || undefined,
+          undefined,
+          paymentPhone.trim(),
+        );
       return balanceApi.createTopUp(amountKopeks, method.id, selectedOption || undefined);
     },
     onSuccess: (data) => {
@@ -384,8 +440,12 @@ export function SimpleTopUpAmount() {
         // иначе после window.location.href этот код не выполнится).
         if (method && data.payment_id) {
           const methodKey = method.id.toLowerCase().replace(/-/g, '_');
+          // Имя конфига важнее локализованной подписи (апстрим v1.82,
+          // 74c3f366 «retain configured payment method names»): админ мог
+          // назвать способ как угодно, экран обязан показать то же имя, что
+          // список способов. Сторож — `topUpPage.test.ts`.
           const displayName =
-            t(`balance.paymentMethods.${methodKey}.name`, { defaultValue: '' }) || method.name;
+            method.name || t(`balance.paymentMethods.${methodKey}.name`, { defaultValue: '' });
           saveTopUpPendingInfo({
             amount_kopeks: data.amount_kopeks,
             method_id: method.id,
@@ -411,6 +471,15 @@ export function SimpleTopUpAmount() {
           lowerUrl.startsWith('https://t.me/') ||
           lowerUrl.startsWith('http://t.me/') ||
           lowerUrl.startsWith('tg://');
+        // Свой экран оплаты (#84, апстрим 20dcfaff): QR показываем здесь же —
+        // уводить на страницу провайдера незачем. Ветка стоит ДО
+        // `open_url_direct`, автоматический переход при QR не делается.
+        if (data.qr_payload) {
+          setQrPayload(data.qr_payload);
+          setPaymentUrl(redirectUrl);
+          return;
+        }
+
         if (method?.open_url_direct && !isTelegramDeepLink) {
           // In the Telegram WebView, same-container navigation to the provider page breaks
           // when it hands off to a bank app via a custom scheme (SBP) — Android shows
@@ -460,17 +529,41 @@ export function SimpleTopUpAmount() {
 
   const hasOptions = method.options && method.options.length > 0;
   const orderedOptions = sortOptionsWithSbpFirst(method.options);
-  const minRubles = method.min_amount_kopeks / 100;
+  // ⚠️ Ограничения v1.81–v1.83 (#84): эффективный минимум — `max` минимума
+  // метода и минимума ВЫБРАННОЙ под-опции (апстрим `selectedOptionMinimum`,
+  // CisPay 4a15274c). Правило живёт в чистой `resolveEffectiveMinKopeks`
+  // (`../components/paymentMethodsState`), её расхождение с апстримом сторожит
+  // `paymentMethodsState.test.ts`.
+  const effectiveMinKopeks = resolveEffectiveMinKopeks(method, selectedOption);
+  const minRubles = effectiveMinKopeks / 100;
   const maxRubles = method.max_amount_kopeks / 100;
   const methodKey = method.id.toLowerCase().replace(/-/g, '_');
   const isStarsMethod = methodKey.includes('stars');
+  // Имя конфига важнее локализованной подписи (апстрим v1.82, 74c3f366) —
+  // тот же порядок, что в `saveTopUpPendingInfo` выше и в разметке апстрима.
   const methodName =
-    t(`balance.paymentMethods.${methodKey}.name`, { defaultValue: '' }) || method.name;
+    method.name || t(`balance.paymentMethods.${methodKey}.name`, { defaultValue: '' });
 
   const handleSubmit = () => {
     setError(null);
     setPaymentUrl(null);
+    setQrPayload(null);
     inputRef.current?.blur();
+    // Контакты способа проверяются ПЕРВЫМИ, до rate limit — как в апстриме
+    // (#84): незачем сжигать попытку лимитера запросом, который бэкенд всё
+    // равно отвергнет.
+    if (needsPaymentPhone && !isValidPaymentPhone(paymentPhone)) {
+      setError(t('balance.paymentPhoneInvalid'));
+      return;
+    }
+    if (
+      method.id === 'antilopay' &&
+      (!customerEmail.trim() || !emailRef.current?.checkValidity())
+    ) {
+      setError(t('balance.paymentEmailInvalid'));
+      emailRef.current?.focus();
+      return;
+    }
 
     if (!checkRateLimit(RATE_LIMIT_KEYS.PAYMENT, 3, 30000)) {
       setError(
@@ -519,12 +612,14 @@ export function SimpleTopUpAmount() {
       return;
     }
 
-    // Round for exact sources; ceil a hand-typed amount so float noise never lands sub-kopeck
-    // under the chosen value.
+    // Round for exact sources; ceil a hand-typed amount, срезая лишь
+    // плавающоточечный шум (апстримный `kopeks - Number.EPSILON * |kopeks|`,
+    // #84: 6407.000000000001 × 100 не должен превращаться в 640701 копейку).
+    const kopeks = canonicalRubles * 100;
     const amountKopeks =
       targetCurrency === 'RUB' || usingPrefill || usingQuick
-        ? Math.round(canonicalRubles * 100)
-        : Math.ceil(canonicalRubles * 100);
+        ? Math.round(kopeks)
+        : Math.ceil(kopeks - Number.EPSILON * Math.abs(kopeks));
     if (isStarsMethod) {
       starsPaymentMutation.mutate(amountKopeks);
     } else {
@@ -534,9 +629,11 @@ export function SimpleTopUpAmount() {
 
   // Кнопки быстрых сумм — цены периодов подписки, а при их отсутствии апстримные
   // суммы метода (спека #53, пункт 3). Всё правило целиком в чистой функции.
+  // Диапазон фильтра — с минимумом выбранной под-опции (#84), тот же
+  // `effectiveMinKopeks`, что у заголовка и проверки суммы.
   const quickAmounts = resolveQuickAmountsRubles({
     periods: subscriptionPeriods,
-    method,
+    method: { ...method, min_amount_kopeks: effectiveMinKopeks },
     applyDiscount,
   });
   // Раскладка сетки под фактическое число кнопок (спека #56). Разметка её только
@@ -685,6 +782,44 @@ export function SimpleTopUpAmount() {
         </div>
       </div>
 
+      {/* ─── Контакты способа оплаты v1.81–v1.83 (#84) ───
+          Стоят ПОСЛЕ поля суммы: первый `onChange={` в файле — сумма, на нём
+          держится разбор предзаполнения в `topUpPage.test.ts`. Смысл порядка
+          для человека тот же, что в апстриме: способ уже выбран, контакт —
+          уточняющее поле перед кнопкой.
+
+          Подсказки и подписи читаются из апстримного словаря
+          (`balance.paymentPhone*`, `balance.paymentEmail*`) — унаследованные
+          строки в `src/simple/locales/` не дублируются (канон, «Локали»). */}
+      {needsPaymentPhone && <PaymentPhoneInput value={paymentPhone} onChange={setPaymentPhone} />}
+
+      {method.id === 'antilopay' && (
+        <div className="space-y-2">
+          <label htmlFor="simple-payment-email" className="text-sm font-medium text-dark-400">
+            {t('balance.paymentEmail')}
+          </label>
+          <input
+            ref={emailRef}
+            id="simple-payment-email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            required
+            maxLength={254}
+            value={customerEmail}
+            onChange={(event) => {
+              setPaymentEmail(event.target.value);
+              setError(null);
+            }}
+            aria-describedby="simple-payment-email-help"
+            className="input w-full"
+          />
+          <p id="simple-payment-email-help" className="text-sm text-dark-400">
+            {t('balance.paymentEmailHelp')}
+          </p>
+        </div>
+      )}
+
       {/* Quick amount buttons — по одной на период тарифа (спека #56) */}
       {quickAmounts.length > 0 && (
         <div className={quickAmountsLayout.gridClassName}>
@@ -768,7 +903,24 @@ export function SimpleTopUpAmount() {
             <span className="font-semibold">{t('balance.paymentReady')}</span>
           </div>
 
-          <p className="text-sm text-dark-400">{t('balance.clickToOpenPayment')}</p>
+          {/* Свой экран оплаты (#84, апстрим 20dcfaff): есть `qr_payload` —
+              показываем QR СБП прямо на панели, уводить к провайдеру незачем;
+              кнопки «Открыть страницу оплаты» и копирование ссылки остаются. */}
+          {qrPayload ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="rounded-xl bg-white p-3" data-testid="topup-qr">
+                <QRCodeSVG value={qrPayload} size={192} level="M" includeMargin={false} />
+              </div>
+              <p className="text-center text-sm text-dark-400">
+                {t(
+                  'balance.scanQrToPay',
+                  'Отсканируйте QR-код в приложении банка или откройте оплату',
+                )}
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-dark-400">{t('balance.clickToOpenPayment')}</p>
+          )}
 
           <button
             type="button"

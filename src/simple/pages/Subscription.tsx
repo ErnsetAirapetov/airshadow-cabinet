@@ -8,6 +8,9 @@ import { DEVICE_ALIAS_MAX_LENGTH } from '@/constants/devices';
 import { WebBackButton } from '../components/WebBackButton';
 import { useDestructiveConfirm } from '@/platform/hooks/useNativeDialog';
 import TrafficProgressBar from '../components/dashboard/TrafficProgressBar';
+import { resolveTrafficValueKind } from '../components/dashboard/trafficView';
+import { hasUnknownManagedTraffic } from '@/utils/trafficAccounting';
+import ManagedTrafficSummary from '../components/subscription/ManagedTrafficSummary';
 import { useTrafficZone } from '@/hooks/useTrafficZone';
 import { formatTraffic } from '@/utils/formatTraffic';
 import { getGlassColors } from '@/utils/glassTheme';
@@ -304,6 +307,11 @@ export function SimpleSubscription() {
     traffic_used_gb: number;
     traffic_used_percent: number;
     is_unlimited: boolean;
+    // Поля managed-учёта v1.81+ (#84) — признак unknown и сводка остатка.
+    traffic_accounting_mode?: 'legacy' | 'managed';
+    traffic_remaining_gb?: number | null;
+    base_traffic_remaining_gb?: number | null;
+    next_traffic_refresh_at?: string | null;
   } | null>(null);
 
   // ⚠️ Запроса `subscriptions-list` здесь БОЛЬШЕ НЕТ, и возвращать его не надо
@@ -621,6 +629,10 @@ export function SimpleSubscription() {
         traffic_used_gb: data.traffic_used_gb,
         traffic_used_percent: data.traffic_used_percent,
         is_unlimited: data.is_unlimited,
+        traffic_accounting_mode: data.traffic_accounting_mode,
+        traffic_remaining_gb: data.traffic_remaining_gb,
+        base_traffic_remaining_gb: data.base_traffic_remaining_gb,
+        next_traffic_refresh_at: data.next_traffic_refresh_at,
       });
       safeLocal.setItem(`traffic_refresh_ts_${subscriptionId ?? 'default'}`, Date.now().toString());
       if (data.rate_limited && data.retry_after_seconds) {
@@ -784,6 +796,11 @@ export function SimpleSubscription() {
           const usedGb = trafficData?.traffic_used_gb ?? subscription.traffic_used_gb;
           const isUnlimited =
             (trafficData?.is_unlimited ?? false) || subscription.traffic_limit_gb === 0;
+          // ⚠️ Unknown managed (#84): признак — из общей `hasUnknownManagedTraffic`,
+          // своей копии правила нет. Legacy ему не бывает (режим не `managed`),
+          // поэтому прежние ветки страницы не меняются.
+          const unknownTraffic = hasUnknownManagedTraffic(subscription, trafficData);
+          const trafficValueKind = resolveTrafficValueKind({ unknownTraffic, isUnlimited });
           const connectedDevices = devicesData?.total ?? 0;
           return (
             <div
@@ -967,9 +984,13 @@ export function SimpleSubscription() {
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-[11px] text-dark-400">
-                      {isUnlimited
-                        ? formatTraffic(usedGb)
-                        : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
+                      {/* Прочерк для unknown managed проверяется первым (#84):
+                          иначе «без данных» выглядело бы безлимитом. */}
+                      {trafficValueKind === 'unknown'
+                        ? '—'
+                        : trafficValueKind === 'unlimited'
+                          ? formatTraffic(usedGb)
+                          : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
                     </span>
                     <button
                       onClick={() => refreshTrafficMutation.mutate()}
@@ -997,8 +1018,11 @@ export function SimpleSubscription() {
                   limitGb={subscription.traffic_limit_gb}
                   percent={usedPercent}
                   isUnlimited={isUnlimited}
+                  unknownTraffic={unknownTraffic}
                   compact
                 />
+                {/* Сводка managed-трафика (#84): у legacy не рисует ничего. */}
+                <ManagedTrafficSummary subscription={subscription} refreshed={trafficData} />
               </div>
 
               {/* ─── Connect Device Button ───
@@ -1191,7 +1215,7 @@ export function SimpleSubscription() {
                                 : t('subscription.days', { count: purchase.days_remaining })}
                             </div>
                             <div className="mt-0.5 font-mono text-[9px] text-dark-400">
-                              {t('subscription.trafficResetAt')}:{' '}
+                              {t('subscription.accounting.packageExpires')}:{' '}
                               {new Date(purchase.expires_at).toLocaleDateString(uiLocale(), {
                                 day: '2-digit',
                                 month: '2-digit',
@@ -1200,6 +1224,22 @@ export function SimpleSubscription() {
                             </div>
                           </div>
                         </div>
+                        {/* Остаток пакета по managed-контракту v1.81+ (#84): строка
+                            печатается только в managed и только когда остаток —
+                            конечное число >= 0; «нет данных» не рисуется ни
+                            нулём, ни прочерком. То же gating-правило — в
+                            апстримном `Subscription.tsx` (сторож:
+                            `trafficView.test.ts`). */}
+                        {subscription.traffic_accounting_mode === 'managed' &&
+                          typeof purchase.remaining_gb === 'number' &&
+                          Number.isFinite(purchase.remaining_gb) &&
+                          purchase.remaining_gb >= 0 && (
+                            <p className="mb-2 text-sm tabular-nums text-dark-300">
+                              {t('subscription.accounting.packageRemaining', {
+                                amount: formatTraffic(purchase.remaining_gb),
+                              })}
+                            </p>
+                          )}
                         <div
                           className="relative h-1.5 overflow-hidden rounded-full"
                           style={{ background: g.trackBg }}

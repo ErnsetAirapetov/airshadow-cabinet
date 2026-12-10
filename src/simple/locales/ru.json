@@ -11,7 +11,12 @@
     "errorTitle": "Не удалось загрузить подписку",
     "errorHint": "Похоже, пропала связь с сервером.",
     "retry": "Повторить",
-    "timeLeftUnderMinute": "Меньше минуты"
+    "timeLeftUnderMinute": "Меньше минуты",
+    "trafficUnknown": "Нет данных о трафике"
+  },
+  "paymentMethods": {
+    "hintEmail": "Для оплаты нужен email",
+    "hintPhoneSberpay": "Для SberPay нужен телефон из СберБанк Онлайн"
   },
   "news": {
     "title": "Новости",
