@@ -66,7 +66,7 @@ export function PeriodOptionList({ options, selectedDays, onSelect }: PeriodOpti
   const formatPrice = (kopeks: number) =>
     kopeks === 0
       ? t('subscription.free', 'Бесплатно')
-      : `${formatAmount(kopeks / 100)} ${currencySymbol}`;
+      : `${formatAmount(kopeks / 100)}\u00A0${currencySymbol}`;
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -106,13 +106,17 @@ export function PeriodOptionList({ options, selectedDays, onSelect }: PeriodOpti
                 </div>
                 {perMonth !== null && (
                   <div className="text-[11px]" style={{ color: g.textSecondary }}>
-                    {formatAmount(perMonth / 100)} {currencySymbol}/{t('subscription.month', 'мес')}
+                    {formatAmount(perMonth / 100)}
+                    {'\u00A0'}
+                    {currencySymbol}/{t('subscription.month', 'мес')}
                   </div>
                 )}
                 {option.originalPriceKopeks !== null &&
                   option.originalPriceKopeks > option.priceKopeks && (
                     <div className="text-[11px] line-through" style={{ color: g.textSecondary }}>
-                      {formatAmount(option.originalPriceKopeks / 100)} {currencySymbol}
+                      {formatAmount(option.originalPriceKopeks / 100)}
+                      {'\u00A0'}
+                      {currencySymbol}
                     </div>
                   )}
               </div>
@@ -123,7 +127,7 @@ export function PeriodOptionList({ options, selectedDays, onSelect }: PeriodOpti
                   'subscription.insufficientBalanceAmount',
                   'Недостаточно средств. Не хватает {{missing}}',
                   {
-                    missing: `${formatAmount(option.missingKopeks / 100)} ${currencySymbol}`,
+                    missing: `${formatAmount(option.missingKopeks / 100)}\u00A0${currencySymbol}`,
                   },
                 )}
               </div>

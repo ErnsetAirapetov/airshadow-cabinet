@@ -122,7 +122,9 @@ export function PaymentMethodsGrid({ methods, search = '' }: PaymentMethodsGridP
             )}
             <div className="mt-3 text-xs text-dark-400">
               {formatAmount(method.min_amount_kopeks / 100, 0)} {t('common.rangeTo', 'to')}{' '}
-              {formatAmount(method.max_amount_kopeks / 100, 0)} {currencySymbol}
+              {formatAmount(method.max_amount_kopeks / 100, 0)}
+              {'\u00A0'}
+              {currencySymbol}
             </div>
           </button>
         );

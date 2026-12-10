@@ -4,6 +4,8 @@ import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { balanceApi } from '@/api/balance';
+import { getLocalizedApiErrorMessage } from '@/utils/api-error-display';
+import { getApiErrorMessage } from '@/utils/api-error';
 import { subscriptionApi } from '@/api/subscription';
 import {
   CardIcon,
@@ -354,8 +356,7 @@ export function SimpleTopUpAmount() {
     },
     onError: (err: unknown) => {
       haptic.notification('error');
-      const axiosError = err as { response?: { data?: { detail?: string }; status?: number } };
-      setError(axiosError?.response?.data?.detail || t('balance.errors.invoiceFailed'));
+      setError(getLocalizedApiErrorMessage(err, t('balance.errors.invoiceFailed'), t));
     },
   });
 
@@ -423,10 +424,11 @@ export function SimpleTopUpAmount() {
       }
     },
     onError: (err: unknown) => {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
+      const detail = getApiErrorMessage(err, '');
       setError(
-        detail.includes('not yet implemented') ? t('balance.useBot') : detail || t('common.error'),
+        detail.includes('not yet implemented')
+          ? t('balance.useBot')
+          : getLocalizedApiErrorMessage(err, t('common.error'), t),
       );
     },
   });
@@ -583,7 +585,9 @@ export function SimpleTopUpAmount() {
         <div className="flex-1">
           <h3 className="text-lg font-bold text-dark-100">{methodName}</h3>
           <p className="text-sm text-dark-400">
-            {formatAmount(minRubles, 0)} – {formatAmount(maxRubles, 0)} {currencySymbol}
+            {formatAmount(minRubles, 0)} – {formatAmount(maxRubles, 0)}
+            {'\u00A0'}
+            {currencySymbol}
           </p>
         </div>
       </div>

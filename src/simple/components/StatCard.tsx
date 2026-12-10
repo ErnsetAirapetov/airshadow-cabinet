@@ -1,3 +1,4 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import type { ReactNode } from 'react';
 
 import { TREND_STYLES } from './statCardConstants';
@@ -68,7 +69,7 @@ export function StatCard({
         )}
         <div className="min-w-0 flex-1">
           {loading ? (
-            <div className="skeleton h-7 w-20 rounded" />
+            <Skeleton className="h-7 w-20" />
           ) : (
             <>
               <div className={`truncate text-lg font-semibold sm:text-xl ${valueClass}`}>

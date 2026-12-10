@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { giftApi } from '@/api/gift';
+import { getLocalizedApiErrorMessage } from '@/utils/api-error-display';
 import { referralApi } from '@/api/referral';
 import { subscriptionApi } from '@/api/subscription';
 import { ChevronRightIcon, UsersIcon } from '@/components/icons';
@@ -10,9 +11,11 @@ import { API } from '@/config/constants';
 import { useCurrency } from '@/hooks/useCurrency';
 import { useAuthStore } from '@/store/auth';
 import { displayName } from '@/utils/displayName';
+import { safeLocal } from '@/utils/safeStorage';
 import { BalanceWidget, useBalanceQuery } from '../components/BalanceWidget';
 import PromoOffersSection from '../components/PromoOffersSection';
 import { PAGE_HEADING_BLOCK } from '../components/pageHeading';
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatCard } from '../components/StatCard';
 import PendingGiftCard from '../components/dashboard/PendingGiftCard';
 import SubscriptionCardActive from '../components/dashboard/SubscriptionCardActive';
@@ -134,8 +137,8 @@ export function SimpleDashboard() {
       queryClient.invalidateQueries({ queryKey: ['purchase-options'] });
       refreshUser();
     },
-    onError: (error: { response?: { data?: { detail?: string } } }) => {
-      setTrialError(error.response?.data?.detail || t('common.error'));
+    onError: (error: unknown) => {
+      setTrialError(getLocalizedApiErrorMessage(error, t('common.error'), t));
     },
   });
 
@@ -155,7 +158,7 @@ export function SimpleDashboard() {
         traffic_used_percent: data.traffic_used_percent,
         is_unlimited: data.is_unlimited,
       });
-      localStorage.setItem(
+      safeLocal.setItem(
         `traffic_refresh_ts_${subscription?.id ?? 'default'}`,
         Date.now().toString(),
       );
@@ -192,7 +195,7 @@ export function SimpleDashboard() {
     if (hasAutoRefreshed.current) return;
     hasAutoRefreshed.current = true;
 
-    const lastRefresh = localStorage.getItem(`traffic_refresh_ts_${subscription?.id ?? 'default'}`);
+    const lastRefresh = safeLocal.getItem(`traffic_refresh_ts_${subscription?.id ?? 'default'}`);
     const now = Date.now();
     const cacheMs = API.TRAFFIC_CACHE_MS;
 
@@ -269,7 +272,7 @@ export function SimpleDashboard() {
           <StatCard
             label={t('dashboard.stats.referrals')}
             value={`${referralInfo?.total_referrals || 0}`}
-            subValue={`+${formatAmount(referralInfo?.available_balance_rubles || 0)} ${currencySymbol}`}
+            subValue={`+${formatAmount(referralInfo?.available_balance_rubles || 0)}\u00A0${currencySymbol}`}
             icon={<UsersIcon className="h-5 w-5" />}
             tone="neutral"
             loading={refLoading}
@@ -282,14 +285,14 @@ export function SimpleDashboard() {
       {state.kind === 'loading' && (
         <div className="bento-card">
           <div className="mb-4 flex items-center justify-between">
-            <div className="skeleton h-5 w-20" />
-            <div className="skeleton h-6 w-16 rounded-full" />
+            <Skeleton className="h-5 w-20" />
+            <Skeleton className="h-6 w-16 rounded-full" />
           </div>
-          <div className="skeleton mb-3 h-10 w-32" />
-          <div className="skeleton mb-3 h-4 w-40" />
-          <div className="skeleton h-3 w-full rounded-full" />
+          <Skeleton className="mb-3 h-10 w-32" />
+          <Skeleton className="mb-3 h-4 w-40" />
+          <Skeleton className="h-3 w-full rounded-full" />
           <div className="mt-5">
-            <div className="skeleton h-12 w-full rounded-xl" />
+            <Skeleton className="h-12 w-full rounded-xl" />
           </div>
         </div>
       )}

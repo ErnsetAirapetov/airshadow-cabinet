@@ -195,7 +195,7 @@ export function TariffCatalogSection({
                   >
                     {t('subscription.expiredBanner.title')}
                   </div>
-                  <div className="mt-1 text-[12px] text-dark-50/40">
+                  <div className="mt-1 text-[12px] text-dark-400">
                     {t('subscription.expiredBanner.selectTariff')}
                   </div>
                 </div>

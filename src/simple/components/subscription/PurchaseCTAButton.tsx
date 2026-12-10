@@ -116,12 +116,12 @@ function PrimaryAction({ action }: { action: SubscriptionCtaAction }) {
             </div>
             <div>
               <div className="text-[15px] font-semibold text-dark-50">{t(action.labelKey)}</div>
-              <div className="text-[12px] text-dark-50/40">{tSimple(action.hintKey)}</div>
+              <div className="text-[12px] text-dark-400">{tSimple(action.hintKey)}</div>
             </div>
           </div>
 
           {/* Right: chevron */}
-          <ChevronRightIcon className="h-5 w-5 flex-shrink-0 text-dark-50/30 transition-transform duration-300 group-hover:translate-x-1" />
+          <ChevronRightIcon className="h-5 w-5 flex-shrink-0 text-dark-400 transition-transform duration-300 group-hover:translate-x-1" />
         </div>
       </HoverBorderGradient>
     </Link>
@@ -137,17 +137,17 @@ function SecondaryAction({ action }: { action: SubscriptionCtaAction }) {
       <div className="group flex items-center justify-between rounded-2xl border border-dark-50/10 bg-dark-50/[0.03] px-5 py-3 transition-colors duration-300 hover:border-dark-50/20 hover:bg-dark-50/[0.06]">
         {/* Left: icon + text */}
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-dark-50/[0.06] text-dark-50/45">
+          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-dark-50/[0.06] text-dark-400">
             <AdjustmentsIcon className="h-[17px] w-[17px]" />
           </div>
           <div>
             <div className="text-[14px] font-medium text-dark-50/80">{t(action.labelKey)}</div>
-            <div className="text-[12px] text-dark-50/35">{tSimple(action.hintKey)}</div>
+            <div className="text-[12px] text-dark-400">{tSimple(action.hintKey)}</div>
           </div>
         </div>
 
         {/* Right: chevron */}
-        <ChevronRightIcon className="h-4 w-4 flex-shrink-0 text-dark-50/25 transition-transform duration-300 group-hover:translate-x-1" />
+        <ChevronRightIcon className="h-4 w-4 flex-shrink-0 text-dark-400 transition-transform duration-300 group-hover:translate-x-1" />
       </div>
     </Link>
   );
