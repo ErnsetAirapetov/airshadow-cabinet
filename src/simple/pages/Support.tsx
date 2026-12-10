@@ -9,6 +9,8 @@ import { infoApi } from '@/api/info';
 import { useAuthStore } from '@/store/auth';
 import { logger } from '@/utils/logger';
 import { checkRateLimit, getRateLimitResetTime, RATE_LIMIT_KEYS } from '@/utils/rateLimit';
+import { isOpenTicketConflict } from '@/utils/ticketErrors';
+import { getLocalizedApiErrorMessage } from '@/utils/api-error-display';
 import type { SupportConfig, TicketDetail } from '@/types';
 import { Card } from '../components/data-display/Card';
 import { Button } from '@/components/primitives/Button';
@@ -106,6 +108,9 @@ export function SimpleSupport() {
   const [newMessage, setNewMessage] = useState('');
   const [replyMessage, setReplyMessage] = useState('');
   const [rateLimitError, setRateLimitError] = useState<string | null>(null);
+  // Отказ бэка при создании/ответе: молчаливый отказ выглядел как «кнопка не
+  // работает» — апстрим починил это в v1.82 (Support.tsx), копируем механизм.
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Media attachment states (multi-upload, up to 10)
   const [createAttachments, setCreateAttachments] = useState<MediaAttachment[]>([]);
@@ -204,10 +209,25 @@ export function SimpleSupport() {
     onSuccess: (ticket) => {
       queryClient.invalidateQueries({ queryKey: ['tickets'] });
       setShowCreateForm(false);
+      setFormError(null);
       setNewTitle('');
       setNewMessage('');
       clearCreateAttachments();
       setSelectedTicket(ticket);
+    },
+    onError: (error) => {
+      // Без этого отказ бэка (чаще всего 409 «уже есть открытый тикет») уходил
+      // в никуда: форма просто оставалась на месте, и пользователь жал «Отправить»
+      // снова и снова, не понимая, почему обращение не создаётся.
+      log.error('Ticket creation failed', error);
+      if (isOpenTicketConflict(error)) {
+        setFormError(t('support.errors.alreadyOpenTicket'));
+        // Открытый тикет мог появиться в другой сессии (бот, второе устройство) —
+        // подтягиваем список, чтобы пользователю было куда перейти.
+        queryClient.invalidateQueries({ queryKey: ['tickets'] });
+        return;
+      }
+      setFormError(getLocalizedApiErrorMessage(error, t('support.errors.createFailed'), t));
     },
   });
 
@@ -226,8 +246,15 @@ export function SimpleSupport() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ticket', selectedTicket?.id] });
+      setFormError(null);
       setReplyMessage('');
       clearReplyAttachments();
+    },
+    onError: (error) => {
+      // Ответ в тикет молчал ровно так же: 403 (блокировка в поддержке) и 400
+      // (тикет уже закрыт) выглядели как «кнопка не работает».
+      log.error('Ticket reply failed', error);
+      setFormError(getLocalizedApiErrorMessage(error, t('support.errors.replyFailed'), t));
     },
   });
 
@@ -574,6 +601,12 @@ export function SimpleSupport() {
                   </div>
                 )}
 
+                {formError && (
+                  <div className="rounded-xl border border-error-500/30 bg-error-500/10 p-3 text-sm text-error-400">
+                    {formError}
+                  </div>
+                )}
+
                 <div className="flex gap-3">
                   <Button
                     type="submit"
@@ -738,6 +771,11 @@ export function SimpleSupport() {
                     {rateLimitError && (
                       <div className="mt-2 rounded-lg border border-error-500/30 bg-error-500/10 p-2 text-sm text-error-400">
                         {rateLimitError}
+                      </div>
+                    )}
+                    {formError && (
+                      <div className="mt-2 rounded-lg border border-error-500/30 bg-error-500/10 p-2 text-sm text-error-400">
+                        {formError}
                       </div>
                     )}
                   </div>

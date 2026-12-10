@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 
 import { balanceApi } from '@/api/balance';
+import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
 import { PaymentMethodsGrid } from '../components/PaymentMethodsGrid';
 import { resolveTopUpSearch } from './topUpMethodSelectState';
 
@@ -63,9 +64,9 @@ export function SimpleTopUpMethodSelect() {
 
       <div className="bento-card">
         {isLoading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent-500 border-t-transparent" />
-          </div>
+          <SkeletonGroup className="space-y-3">
+            <Skeleton variant="card" count={3} className="h-16" />
+          </SkeletonGroup>
         ) : !paymentMethods || paymentMethods.length === 0 ? (
           <div className="py-6 text-center text-sm text-dark-400">
             {t('balance.noPaymentMethods')}
