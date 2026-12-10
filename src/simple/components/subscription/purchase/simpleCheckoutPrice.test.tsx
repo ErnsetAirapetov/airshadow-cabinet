@@ -25,8 +25,11 @@ import { PlatformProvider } from '@/platform/PlatformProvider';
  *  5. цена суточного тарифа и строка «N дней × …» считаются общими функциями
  *     `dailyPriceQuote`/`customDaysPrice` (9fa8bece, a80828e3), а не старым
  *     `days × price_per_day_kopeks`;
- *  6. форма НЕ дёргает `previewTariffPurchase` — серверный котир и выбор
- *     устройств остаются #83.
+ *  6. для тарифов БЕЗ поддержки выбора устройств (`purchase_device_selection_
+ *     supported`) форма не дёргает `previewTariffPurchase` вовсе: прежние
+ *     цена и checkout (#81) сохраняются, шестым аргументом покупки уходит
+ *     `undefined` — devices-котир (#83) включается только поддерживаемым
+ *     тарифам.
  */
 
 const api = vi.hoisted(() => ({
@@ -167,8 +170,10 @@ describe('идемпотентность покупки (upstream v1.82, без 
     const args = api.purchaseTariff.mock.calls[0];
     expect(args.slice(0, 4)).toEqual([1, 30, undefined, 7]);
     expect(String(args[4])).toMatch(UUIDV4);
-    // выбор устройств (#83) не прокидывается шестым аргументом
-    expect(args.length).toBe(5);
+    // devices-котир (#83) у тарифа без выбора устройств — undefined шестым
+    // аргументом (вызов upstream-формы), preview не дёргается.
+    expect(args.length).toBe(6);
+    expect(args[5]).toBeUndefined();
     expect(api.previewTariffPurchase).not.toHaveBeenCalled();
   });
 
@@ -325,6 +330,7 @@ describe('точные цены срока (9fa8bece + a80828e3)', () => {
       undefined,
       7,
       expect.stringMatching(UUIDV4),
+      undefined,
     );
     expect(api.previewTariffPurchase).not.toHaveBeenCalled();
   });
@@ -348,6 +354,7 @@ describe('предвыбор срока при покупке', () => {
         undefined,
         undefined,
         expect.stringMatching(UUIDV4),
+        undefined,
       );
       expect(api.previewTariffPurchase).not.toHaveBeenCalled();
     },
