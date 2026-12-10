@@ -173,7 +173,13 @@ describe('операцию выбирает состояние, а не экра
     expect(page).toContain(
       'subscriptionApi.purchaseTariff(plan.tariffId, periodDays, undefined, subId)',
     );
-    expect(page).toContain('subscriptionApi.renewSubscription(periodDays, subId)');
+    // ⚠️ С #80 (апстрим v1.82.1+) вызов трёхаргументный: API бросает
+    // «Renewal requires a subscription snapshot» без expectedEndDate, а tsc
+    // параметр опционален и не ловит. Снапшот — end_date загруженной подписки,
+    // как в апстримном src/pages/RenewSubscription.tsx.
+    expect(page).toContain(
+      'subscriptionApi.renewSubscription(periodDays, subId, subscription?.end_date)',
+    );
     expect(countOf(page, 'payMutation.mutate(')).toBe(1);
   });
 
