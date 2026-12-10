@@ -28,12 +28,24 @@
 // Чего сторож НЕ видит, и это записано в каноне, а не подразумевается покрытым:
 //   • содержательную сторону патча: сверяется СПИСОК файлов, а не текст правок
 //     — «что наше и почему» по-прежнему читает человек;
+//   • полноту содержимого зарегистрированного файла: путь в реестре ≠ перечень
+//     наших правил внутри файла, поэтому «сколько у нас правил в globals.css»
+//     здесь не проверяемый факт и в каноне не утверждается;
 //   • файлы, которых нет ни в апстримной точке, ни в HEAD, и расхождения,
 //     приехавшие самим апстримом: точка отсчёта закреплена, и после синка её
 //     надо передвинуть тем же коммитом, что и реестр;
 //   • незакоммиченную рабочую копию: расхождения берутся из HEAD, текст
 //     реестра — из рабочего дерева, иначе правку реестра нельзя было бы
 //     проверить до коммита.
+//
+// Вся работа с git идёт с СОБСТВЕННЫМ окружением (sanitizeGitEnv): из процесса
+// переносятся только путь, локаль и временные каталоги. Ни одна GIT_* не
+// наследуется — GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_OBJECT_DIRECTORY
+// перенаправили бы репозиторий и индекс в чужое дерево, а мутационная фикстура
+// пишет (git add, git commit). Перед первой записью и перед чтением расхождений
+// дерево проверяется на принадлежность (assertOwnedTree): git обязан отвечать за
+// тот каталог, которому его дали, а индекс — лежать внутри его .git. Секреты
+// процесса детям (git, biome) не передаются.
 //
 // Зависимость от `.git` есть только у этого теста. Сборка (`npm run build`,
 // `npm run build:docker`) к git не обращается, а `.dockerignore` вырезает из
@@ -42,9 +54,19 @@
 // проверяет и чего не видит» в каноне.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -96,27 +118,180 @@ type CompareResult = {
 /** Разбор не состоялся: это отказ, а не «нечего проверять». */
 class RegistryParseError extends Error {}
 
-function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
+/**
+ * Что разрешено передать git-у. Из окружения процесса берутся ТОЛЬКО путь,
+ * локаль и каталоги временных файлов (плюс Windows-обвязка): без них git не
+ * запустится. `GIT_EXEC_PATH` тоже не наследуется — правило «ни одной GIT_*»
+ * должно быть простым и проверяемым; если git лежит на PATH, он найдёт свои
+ * internals сам, а если нет — тест упадёт громко, а не сверит не то дерево.
+ */
+const INHERITED_ENV_KEYS = [
+  'PATH',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'HOME',
+  'USERPROFILE',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+] as const;
+
+/**
+ * Санитизация окружения git-вызовов.
+ *
+ * Наследовать `process.env` нельзя: `GIT_DIR`, `GIT_COMMON_DIR`,
+ * `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`
+ * и `GIT_WORK_TREE` перенаправляют репозиторий и индекс в ЛЮБОЕ дерево — для
+ * фикстуры, которая пишет (`git add`, `git commit`), это чужая рабочая копия.
+ * `GIT_NAMESPACE` и `GIT_PREFIX` меняют разрешение путей, `GIT_CONFIG_*` —
+ * правила чтения, `GIT_SSH_COMMAND`/`GIT_PROXY_COMMAND` — что вообще исполнится.
+ * Плюс секретов в окружении хватает, и детям они не положены (office-process).
+ *
+ * Чистая функция: входной объект не трогает, результат с ним не связан.
+ */
+function sanitizeGitEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of INHERITED_ENV_KEYS) {
+    const value = source[key];
+    if (value !== undefined) env[key] = value;
+  }
+  // Конфиг — только репозиторный: глобальный может принести aliases,
+  // core.excludesFile и core.hooksPath, системный — тем более.
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  env.GIT_CONFIG_SYSTEM = '/dev/null';
+  // Никаких интерактивных запросов (credential, editor) из не-терминала.
+  env.GIT_TERMINAL_PROMPT = '0';
+  return env;
+}
+
+/** Окружение читающих git-вызовов (и реального клона, и фикстуры). */
+function gitEnv(): NodeJS.ProcessEnv {
+  return sanitizeGitEnv(process.env);
+}
+
+/**
+ * Окружение записей фикстуры: то же изолированное, плюс identity — иначе
+ * `git commit` без глобального конфига упадёт на отсутствующем авторе.
+ * Профиль фикстуры не покидает её каталог.
+ */
+function fixtureGitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...gitEnv(),
+    GIT_AUTHOR_NAME: 'fork-registry-fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@invalid.invalid',
+    GIT_COMMITTER_NAME: 'fork-registry-fixture',
+    GIT_COMMITTER_EMAIL: 'fixture@invalid.invalid',
+  };
+}
+
+function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = gitEnv()): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-    ...(env ? { env } : {}),
+    env,
   });
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/** `child` лежит внутри `parent` — без выхода через `..` и без symlink-обхода. */
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/**
+ * Принадлежность дерева, в котором git собирается работать: рабочий корень —
+ * ровно ожидаемый каталог, `.git` — настоящий каталог, индекс — внутри него.
+ * Вызывается ДО записей фикстуры и перед чтением расхождений: с подсунутым
+ * `GIT_DIR`/`GIT_WORK_TREE` иначе сверила бы чужое дерево, а фикстура писала
+ * бы в чужой индекс.
+ */
+function assertOwnedTree(
+  cwd: string,
+  env: NodeJS.ProcessEnv = gitEnv(),
+): { topLevel: string; gitDir: string; indexFile: string } {
+  let topLevel: string;
+  let gitDir: string;
+  try {
+    topLevel = runGit(cwd, ['rev-parse', '--show-toplevel'], env).trim();
+    gitDir = runGit(cwd, ['rev-parse', '--absolute-git-dir'], env).trim();
+  } catch (error) {
+    throw new RegistryParseError(
+      `git не отчитался о рабочем дереве для ${cwd}: ${firstLine(error)} — ` +
+        'сверка реестра невозможна, а не «нечего проверять».',
+    );
+  }
+  const expected = realPath(cwd);
+  if (realPath(topLevel) !== expected) {
+    throw new RegistryParseError(
+      `git назвал рабочим деревом ${topLevel}, ожидалось ${cwd}: окружение или ` +
+        'ссылка уводит сверку (и любую запись) в чужое дерево.',
+    );
+  }
+  const gitDirReal = realPath(gitDir);
+  if (!isDirectory(gitDirReal)) {
+    throw new RegistryParseError(
+      `каталог git-объектов ${gitDirReal} не найден — дерево повреждено`,
+    );
+  }
+  let indexFile: string;
+  try {
+    indexFile = runGit(
+      cwd,
+      ['rev-parse', '--path-format=absolute', '--git-path', 'index'],
+      env,
+    ).trim();
+  } catch {
+    // git < 2.31 не знает --path-format: индекс лежит в .git по определению
+    indexFile = resolve(gitDirReal, 'index');
+  }
+  const indexReal = realPath(indexFile);
+  if (!isInside(gitDirReal, indexReal)) {
+    throw new RegistryParseError(
+      `индекс ${indexReal} лежит вне каталога git ${gitDirReal}: это чужой индекс, ` +
+        'писать в него нельзя.',
+    );
+  }
+  return { topLevel, gitDir: gitDirReal, indexFile: indexReal };
 }
 
 /**
  * Апстримная точка: существует, разрешается в коммит и указывает ровно на
  * закреплённый SHA. Любой из трёх отказов — красный: молча «нечего сравнивать»
  * здесь означает «сторож уснул».
+ *
+ * Разрешается ЯВНО `refs/tags/<ref>`: голое имя git ищет по всему дереву
+ * ссылок, и `refs/<имя>` или `$GIT_DIR/<имя>` стоят ВЫШЕ `refs/tags/<имя>` в
+ * порядке разрешения — одноимённая ссылка подменила бы точку отсчёта.
  */
 function resolveUpstreamCommit(cwd: string, point: { ref: string; commit: string }): string {
+  const tagRef = point.ref.startsWith('refs/') ? point.ref : `refs/tags/${point.ref}`;
   let out: string;
   try {
-    out = runGit(cwd, ['rev-parse', '--verify', '--quiet', `${point.ref}^{commit}`]).trim();
+    out = runGit(cwd, ['rev-parse', '--verify', '--quiet', `${tagRef}^{commit}`]).trim();
   } catch (error) {
     throw new RegistryParseError(
-      `апстримная точка «${point.ref}» не найдена в этом клоне (${firstLine(error)}). ` +
+      `апстримная точка «${tagRef}» не найдена в этом клоне (${firstLine(error)}). ` +
         'Сверять расхождение не с чем; сторожу нужен полный клон с историей: ' +
         'клонирование без --depth, тег на месте, git доступен.',
     );
@@ -362,12 +537,14 @@ function formatCanonical(cwd: string, path: string, content: string): string | n
   try {
     // Конфиг biome берётся из cwd — он ищет его вверх по дереву: в клоне
     // форка это проектная biome.json, в изолированной фикстуре — дефолты.
+    // Окружение — минимальное: форматтеру не нужны ни GIT_*, ни секреты процесса.
     return execFileSync(process.execPath, [BIOME_ENTRY, 'format', `--stdin-file-path=${path}`], {
       cwd,
       encoding: 'utf8',
       input: content,
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: sanitizeGitEnv(process.env),
     });
   } catch {
     return null;
@@ -471,6 +648,9 @@ function compare(
 }
 
 function checkForkDivergence(cwd: string, point: { ref: string; commit: string }): CompareResult {
+  // Первое дело — убедиться, что git отвечает за то дерево, которое мы дали:
+  // с чужим GIT_DIR/GIT_WORK_TREE сверка показала бы зелёный по чужому индексу.
+  assertOwnedTree(cwd);
   const commit = resolveUpstreamCommit(cwd, point);
   const changes = collectChanges(cwd, commit);
   const registry = parseRegistry(readFileSync(join(cwd, CANON_PATH), 'utf8'));
@@ -522,20 +702,15 @@ function makeFixture(options: {
 }): { dir: string; point: { ref: string; commit: string } } {
   const dir = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-'));
   tempDirs.push(dir);
-  const env = {
-    ...process.env,
-    // Глобальный git-конфиг фикстуре не нужен: ни identity, ни hooksPath, ни
-    // aliases. Живёт сама по себе и ни на что вокруг не влияет.
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_AUTHOR_NAME: 'fixture',
-    GIT_AUTHOR_EMAIL: 'fixture@invalid',
-    GIT_COMMITTER_NAME: 'fixture',
-    GIT_COMMITTER_EMAIL: 'fixture@invalid',
-  };
+  // Окружение фикстуры НЕ наследует process.env: см. sanitizeGitEnv. Иначе
+  // GIT_DIR/GIT_INDEX_FILE/GIT_WORK_TREE из окружения унесли бы индекс и
+  // объекты в чужое дерево — а фикстура пишет.
+  const env = fixtureGitEnv();
   const git = (args: string[]) => runGit(dir, args, env);
 
   git(['init', '-q', '-b', 'main']);
+  // принадлежность дерева проверяется ДО первой записи (git add / commit)
+  assertOwnedTree(dir, env);
   for (const [path, content] of Object.entries(options.upstreamFiles)) {
     write(dir, path, content);
   }
@@ -557,6 +732,7 @@ function makeFixture(options: {
     staged = true;
   }
   if (staged) git(['commit', '-q', '-m', 'fork changes']);
+  assertOwnedTree(dir, env);
 
   return { dir, point: { ref: 'v0.0.1-fixture', commit } };
 }
@@ -859,5 +1035,147 @@ X src/pages/Registered.tsx
       });
       expect(() => checkForkDivergence(dir, point)).toThrowError(/пустой разбор/);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Изоляция окружения git-вызовов. Замечание ревью раунда 1: фикстура пишет
+// (`git add`, `git commit`), и окружение процесса ей передавать нельзя —
+// GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_OBJECT_DIRECTORY перенаправили бы
+// репозиторий и индекс в чужое дерево. Все значения ниже СИНТЕТИЧЕСКИЕ:
+// реальных секретов тест ни читает, ни воспроизводит.
+// ---------------------------------------------------------------------------
+
+/** Вымышленное «враждебное» окружение: всё ведёт в каталог `decoy`. */
+function hostileEnvSource(root: string): NodeJS.ProcessEnv {
+  const decoy = join(root, 'decoy');
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    LANG: 'C.UTF-8',
+    GIT_DIR: join(decoy, '.git'),
+    GIT_WORK_TREE: decoy,
+    GIT_INDEX_FILE: join(decoy, 'index'),
+    GIT_OBJECT_DIRECTORY: join(decoy, 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: join(decoy, 'alts'),
+    GIT_COMMON_DIR: decoy,
+    GIT_NAMESPACE: 'decoy',
+    GIT_PREFIX: 'decoy/',
+    GIT_CONFIG_GLOBAL: join(decoy, 'gitconfig'),
+    GIT_CONFIG_SYSTEM: join(decoy, 'gitconfig'),
+    GIT_EXEC_PATH: join(decoy, 'exec'),
+    GIT_SSH_COMMAND: 'ssh -o ProxyCommand=nc',
+    OPENCODE_SERVER_PASSWORD: 'synthetic-secret-a',
+    AI_GATEWAY_API_KEY: 'synthetic-secret-b',
+  };
+}
+
+describe('изоляция окружения git-вызовов фикстуры (#78)', () => {
+  it('санитайзер не пропускает GIT_* и секреты, входной объект не трогает', () => {
+    const root = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-env-'));
+    tempDirs.push(root);
+    const hostile = hostileEnvSource(root);
+    const snapshot = { ...hostile };
+
+    const clean = sanitizeGitEnv(hostile);
+
+    // что осталось: только путь, локаль и свои служебные настройки
+    expect(clean.PATH).toBe(hostile.PATH);
+    expect(clean.HOME).toBe(hostile.HOME);
+    expect(clean.LANG).toBe('C.UTF-8');
+    expect(clean.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    expect(clean.GIT_CONFIG_SYSTEM).toBe('/dev/null');
+    expect(clean.GIT_TERMINAL_PROMPT).toBe('0');
+    // что запрещено: любая GIT_* кроме наших трёх и любой секрет процесса
+    const own = new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_TERMINAL_PROMPT']);
+    const leaked = Object.keys(clean).filter((key) => key.startsWith('GIT_') && !own.has(key));
+    expect(leaked).toEqual([]);
+    expect(JSON.stringify(clean)).not.toContain('synthetic-secret');
+    // входной объект не изменён и результат с ним не связан
+    expect(hostile).toEqual(snapshot);
+    expect(clean).not.toBe(hostile);
+  });
+
+  it('фикстура пишет в собственный индекс: подсунутый GIT_INDEX_FILE не сработал', () => {
+    const root = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-write-'));
+    tempDirs.push(root);
+    const repo = join(root, 'repo');
+    const decoy = join(root, 'decoy');
+    mkdirSync(repo);
+    mkdirSync(decoy);
+    const env = sanitizeGitEnv(hostileEnvSource(root));
+    const git = (args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env });
+
+    git(['init', '-q', '-b', 'main']);
+    assertOwnedTree(repo, env); // принадлежность дерева — ДО первой записи
+    writeFileSync(join(repo, 'a.ts'), 'export const a = 1;\n');
+    git(['add', '-A']);
+    git([
+      '-c',
+      'user.name=env test',
+      '-c',
+      'user.email=env@invalid.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'own tree',
+    ]);
+
+    expect(git(['rev-parse', '--show-toplevel']).trim()).toBe(realpathSync(repo));
+    expect(existsSync(join(repo, '.git', 'index'))).toBe(true);
+    expect(git(['ls-files']).trim()).toBe('a.ts');
+    // в чужом («decoy») дереве не появилось НИЧЕГО: ни индекса, ни .git, ни объектов
+    expect(readdirSync(decoy)).toEqual([]);
+  });
+
+  it('без санитизации та же подсказка увела бы дерево — проверка видит это до записи', () => {
+    const root = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-own-'));
+    tempDirs.push(root);
+    const repo = join(root, 'repo');
+    const decoy = join(root, 'decoy');
+    mkdirSync(repo);
+    mkdirSync(decoy);
+    const clean = sanitizeGitEnv(hostileEnvSource(root));
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, env: clean });
+
+    // Read-only вызов НЕ санитизированным окружением — ровно та опасность,
+    // от которой sanitizer защищает: git отвечает за чужой work-tree.
+    const hostile = { ...clean, GIT_DIR: join(repo, '.git'), GIT_WORK_TREE: decoy };
+    expect(() => assertOwnedTree(repo, hostile)).toThrowError(/назвал рабочим деревом/);
+    // со своим окружением то же дерево проходит проверку
+    expect(() => assertOwnedTree(repo, clean)).not.toThrow();
+  });
+
+  it('прогон фикстуры не меняет process.env теста', () => {
+    const snapshot = () =>
+      Object.entries(process.env).map(([key, value]) => `${key}=${value ?? ''}`);
+    const before = snapshot();
+    const { dir, point } = makeFixture({
+      registry: FIXTURE_REGISTRY,
+      upstreamFiles: FIXTURE_UPSTREAM,
+      fork: cleanFork,
+    });
+    const report = checkForkDivergence(dir, point);
+    expect(report.unregistered).toEqual([]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('точка отсчёта разрешается строго refs/tags/: ссылка refs/ её не подменяет', () => {
+    const { dir, point } = makeFixture({
+      registry: FIXTURE_REGISTRY,
+      upstreamFiles: FIXTURE_UPSTREAM,
+      fork: cleanFork,
+    });
+    const head = runGit(dir, ['rev-parse', 'HEAD']).trim();
+    expect(head).not.toBe(point.commit);
+    // Синтетическая подмена: git разрешает голое имя по порядку
+    // refs/<имя> → refs/tags/<имя>, то есть refs/ стоит ВЫШЕ тега.
+    runGit(dir, ['update-ref', `refs/${point.ref}`, head]);
+    expect(runGit(dir, ['rev-parse', '--verify', '--quiet', `${point.ref}^{commit}`]).trim()).toBe(
+      head,
+    );
+    // сторож обязан взять именно тег
+    expect(resolveUpstreamCommit(dir, point)).toBe(point.commit);
+    expect(checkForkDivergence(dir, point).counts.changes).toBe(4);
   });
 });
