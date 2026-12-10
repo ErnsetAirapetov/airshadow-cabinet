@@ -34,6 +34,12 @@ const COPIES: { copy: string; upstream: string }[] = [
     upstream: 'src/components/subscription/purchase/ClassicPurchaseWizard.tsx',
   },
   {
+    // Копия селектора устройств (#83): своих строк не заведена, обязана идти
+    // байт-в-байт с апстримом (кроме шапки-комментария копии).
+    copy: 'src/simple/components/subscription/purchase/TariffDeviceSelector.tsx',
+    upstream: 'src/components/subscription/purchase/TariffDeviceSelector.tsx',
+  },
+  {
     copy: 'src/simple/components/subscription/sheets/SwitchTariffSheet.tsx',
     upstream: 'src/components/subscription/sheets/SwitchTariffSheet.tsx',
   },
