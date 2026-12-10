@@ -10,6 +10,7 @@ import { dailyPriceQuote } from './dailyPrice';
 import { customDaysPrice } from './customDaysPrice';
 import { usePlatform } from '@/platform';
 import { openPaymentUrl } from '@/utils/openPaymentUrl';
+import { pickBestValue } from '@/utils/bestValue';
 import InsufficientBalancePrompt from '../../InsufficientBalancePrompt';
 import { PeriodOptionList } from './PeriodOptionList';
 import { formatPeriodLabel } from './periodLabel';
@@ -18,12 +19,9 @@ import type { Tariff, TariffPeriod } from '@/types';
 // ──────────────────────────────────────────────────────────────────
 // TariffPurchaseForm
 //
-// ⚠️ КОПИЯ апстримного
-// `src/components/subscription/purchase/TariffPurchaseForm.tsx` БЕЗ
-// изменений (задача #29): правлены только пути импортов под alias
-// `@/`. Спека владельца на экране покупки трогает единственный блок —
-// виджет промо-группы в витрине тарифов. Оригинал остаётся
-// экспертному режиму нетронутым.
+// Копия апстримного `TariffPurchaseForm.tsx` для простого режима.
+// Список сроков общий по #71; исключения из синка v1.83 (#81) перечислены
+// в `purchaseCopies.test.ts`. Оригинал для экспертного режима не меняется.
 //
 // The full per-tariff purchase form: period picker (or daily-tariff
 // activate), custom-days toggle + slider, custom-traffic toggle +
@@ -90,8 +88,9 @@ export function TariffPurchaseForm({
 
   // Form-internal state — seeded from the tariff prop. Resets via
   // `key={tariff.id}` on the parent's render.
+  // Отмеченный оператором период выбран сразу: итог соответствует этому сроку.
   const [selectedTariffPeriod, setSelectedTariffPeriod] = useState<TariffPeriod | null>(
-    tariff.periods[0] || null,
+    pickBestValue(tariff.periods) || tariff.periods[0] || null,
   );
   const [customDays, setCustomDays] = useState<number>(30);
   const [customTrafficGb, setCustomTrafficGb] = useState<number>(50);
@@ -446,7 +445,7 @@ export function TariffPurchaseForm({
             {/* No periods available fallback */}
             {tariff.periods.length === 0 &&
               !useCustomDays &&
-              !(tariff.custom_days_enabled && (tariff.price_per_day_kopeks ?? 0) > 0) && (
+              !(tariff.custom_days_enabled && customDayUnitPrice > 0) && (
                 <div className="rounded-xl border border-warning-500/30 bg-warning-500/10 p-4 text-center">
                   <div className="mb-2 text-sm font-medium text-warning-400">
                     {t('subscription.noPeriodsAvailable')}
@@ -461,7 +460,7 @@ export function TariffPurchaseForm({
               )}
 
             {/* Custom days option */}
-            {tariff.custom_days_enabled && (tariff.price_per_day_kopeks ?? 0) > 0 && (
+            {tariff.custom_days_enabled && customDayUnitPrice > 0 && (
               <div className="rounded-xl border border-dark-700/50 bg-dark-800/50 p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <span className="font-medium text-dark-200">

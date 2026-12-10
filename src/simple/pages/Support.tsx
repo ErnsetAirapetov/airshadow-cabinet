@@ -40,7 +40,7 @@ import { SIMPLE_NS } from '../i18n';
  * если понадобится, будет отдельной задачей со своей спекой; пока любая правка
  * здесь — это расхождение с тем, что владелец принял на стенде.
  *
- * Отличия от апстримного оригинала ровно пять, и все механические:
+ * Отличия от апстримного оригинала:
  *
  *   1. карточка FAQ перед формой обращения — та самая правка форка;
  *   2. `Card`, `staggerContainer`/`staggerItem` и `MessageMediaGrid` берутся из
@@ -56,7 +56,8 @@ import { SIMPLE_NS } from '../i18n';
  *      то есть менял слова и экспертному режиму заодно; из-за этого файл нельзя
  *      было откатить к апстриму. Теперь наш текст живёт здесь, апстримный —
  *      в апстримных локалях, и оба режима говорят каждый своими словами;
- *   5. имя логгера — `SimpleSupport`, иначе два режима неразличимы в консоли.
+ *   5. имя логгера — `SimpleSupport`, иначе два режима неразличимы в консоли;
+ *   6. завершение запроса не меняет чужую форму после перехода (#81).
  *
  * ⚠️ `/support?ticket=<id>` (переход из колокольчика) работает как в апстриме:
  * параметр никто не читает, тикет выбирается руками. Шов сверяет `pathname`, а
@@ -107,11 +108,14 @@ export function SimpleSupport() {
   const [newTitle, setNewTitle] = useState('');
   const [newMessage, setNewMessage] = useState('');
   const [replyMessage, setReplyMessage] = useState('');
-  // Отказ бэка при создании/ответе и локальный rate-limit — ОДНО состояние
-  // (upstream v1.82): два разъезжаются, и ошибка одной формы переедает другую.
-  // Сброс — при открытии формы, выборе тикета, отправке и отмене: ошибка не
-  // переносится между формами (Support.tsx:368,426,467,568,643).
+  // Единая ошибка формы (upstream v1.82). Каждая смена формы, отмена и новая
+  // отправка отзывают право старого запроса менять UI, даже при возврате в ту же форму.
   const [formError, setFormError] = useState<string | null>(null);
+  const formRevision = useRef(0);
+  const resetFormContext = () => {
+    formRevision.current += 1;
+    setFormError(null);
+  };
 
   // Media attachment states (multi-upload, up to 10)
   const [createAttachments, setCreateAttachments] = useState<MediaAttachment[]>([]);
@@ -195,7 +199,7 @@ export function SimpleSupport() {
   };
 
   const createMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (_revision: number) => {
       const ready = createAttachments.filter((a) => a.fileId) as Array<{ fileId: string }>;
       const media =
         ready.length > 0
@@ -207,33 +211,38 @@ export function SimpleSupport() {
           : undefined;
       return ticketsApi.createTicket(newTitle, newMessage, media);
     },
-    onSuccess: (ticket) => {
+    onSuccess: (ticket, revision) => {
       queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      if (revision !== formRevision.current) return;
       setShowCreateForm(false);
-      setFormError(null);
+      resetFormContext();
       setNewTitle('');
       setNewMessage('');
       clearCreateAttachments();
       setSelectedTicket(ticket);
     },
-    onError: (error) => {
+    onError: (error, revision) => {
       // Без этого отказ бэка (чаще всего 409 «уже есть открытый тикет») уходил
       // в никуда: форма просто оставалась на месте, и пользователь жал «Отправить»
       // снова и снова, не понимая, почему обращение не создаётся.
       log.error('Ticket creation failed', error);
-      if (isOpenTicketConflict(error)) {
-        setFormError(t('support.errors.alreadyOpenTicket'));
+      const conflict = isOpenTicketConflict(error);
+      if (conflict) {
         // Открытый тикет мог появиться в другой сессии (бот, второе устройство) —
         // подтягиваем список, чтобы пользователю было куда перейти.
         queryClient.invalidateQueries({ queryKey: ['tickets'] });
-        return;
       }
-      setFormError(getLocalizedApiErrorMessage(error, t('support.errors.createFailed'), t));
+      if (revision !== formRevision.current) return;
+      setFormError(
+        conflict
+          ? t('support.errors.alreadyOpenTicket')
+          : getLocalizedApiErrorMessage(error, t('support.errors.createFailed'), t),
+      );
     },
   });
 
   const replyMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({ ticketId }: { ticketId: number; revision: number }) => {
       const ready = replyAttachments.filter((a) => a.fileId) as Array<{ fileId: string }>;
       const media =
         ready.length > 0
@@ -243,18 +252,20 @@ export function SimpleSupport() {
               media_items: ready.map((a) => ({ type: 'photo' as const, file_id: a.fileId })),
             }
           : undefined;
-      await ticketsApi.addMessage(selectedTicket!.id, replyMessage, media);
+      await ticketsApi.addMessage(ticketId, replyMessage, media);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['ticket', selectedTicket?.id] });
+    onSuccess: (_data, { ticketId, revision }) => {
+      queryClient.invalidateQueries({ queryKey: ['ticket', ticketId] });
+      if (revision !== formRevision.current) return;
       setFormError(null);
       setReplyMessage('');
       clearReplyAttachments();
     },
-    onError: (error) => {
+    onError: (error, { revision }) => {
       // Ответ в тикет молчал ровно так же: 403 (блокировка в поддержке) и 400
       // (тикет уже закрыт) выглядели как «кнопка не работает».
       log.error('Ticket reply failed', error);
+      if (revision !== formRevision.current) return;
       setFormError(getLocalizedApiErrorMessage(error, t('support.errors.replyFailed'), t));
     },
   });
@@ -399,7 +410,7 @@ export function SimpleSupport() {
           onClick={() => {
             setShowCreateForm(true);
             setSelectedTicket(null);
-            setFormError(null);
+            resetFormContext();
             clearCreateAttachments();
           }}
         >
@@ -476,7 +487,7 @@ export function SimpleSupport() {
                   onClick={() => {
                     setSelectedTicket(ticket as unknown as TicketDetail);
                     setShowCreateForm(false);
-                    setFormError(null);
+                    resetFormContext();
                     clearReplyAttachments();
                   }}
                   className={`w-full rounded-bento border p-4 text-left transition-all ${
@@ -517,14 +528,14 @@ export function SimpleSupport() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  setFormError(null);
+                  resetFormContext();
                   // Rate limit: max 3 tickets per 60 seconds
                   if (!checkRateLimit(RATE_LIMIT_KEYS.TICKET_CREATE, 3, 60000)) {
                     const resetTime = getRateLimitResetTime(RATE_LIMIT_KEYS.TICKET_CREATE);
                     setFormError(t('support.tooManyRequests', { seconds: resetTime }));
                     return;
                   }
-                  createMutation.mutate();
+                  createMutation.mutate(formRevision.current);
                 }}
                 className="space-y-4"
               >
@@ -618,7 +629,7 @@ export function SimpleSupport() {
                     variant="secondary"
                     onClick={() => {
                       setShowCreateForm(false);
-                      setFormError(null);
+                      resetFormContext();
                       clearCreateAttachments();
                     }}
                   >
@@ -693,14 +704,17 @@ export function SimpleSupport() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    setFormError(null);
+                    resetFormContext();
                     // Rate limit: max 5 replies per 30 seconds
                     if (!checkRateLimit(RATE_LIMIT_KEYS.TICKET_REPLY, 5, 30000)) {
                       const resetTime = getRateLimitResetTime(RATE_LIMIT_KEYS.TICKET_REPLY);
                       setFormError(t('support.tooManyRequests', { seconds: resetTime }));
                       return;
                     }
-                    replyMutation.mutate();
+                    replyMutation.mutate({
+                      ticketId: selectedTicket.id,
+                      revision: formRevision.current,
+                    });
                   }}
                   className="border-t border-dark-800/50 pt-4"
                 >

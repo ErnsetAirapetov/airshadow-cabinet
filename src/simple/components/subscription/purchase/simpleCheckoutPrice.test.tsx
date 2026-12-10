@@ -69,11 +69,12 @@ import { TariffPurchaseForm } from './TariffPurchaseForm';
 
 const UUIDV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const period = (days: number, priceKopeks: number): Record<string, unknown> => ({
+const period = (days: number, priceKopeks: number, isHighlighted?: boolean) => ({
   days,
   label: `${days} дней`,
   months: Math.round(days / 30),
   price_kopeks: priceKopeks,
+  is_highlighted: isHighlighted,
 });
 
 const baseTariff = (overrides: Record<string, unknown> = {}): Tariff =>
@@ -124,6 +125,10 @@ const statusError = (status: number) =>
 
 async function clickPurchase() {
   fireEvent.click(screen.getByText('subscription.purchase'));
+}
+
+function displayedTotal() {
+  return screen.getByText('subscription.total').parentElement?.textContent;
 }
 
 beforeEach(() => {
@@ -289,4 +294,62 @@ describe('точные цены срока (9fa8bece + a80828e3)', () => {
     await waitFor(() => expect(api.purchaseTariff).toHaveBeenCalled());
     expect(api.purchaseTariff.mock.calls[0][1]).toBe(45);
   });
+
+  it('положительная серверная цена открывает произвольный срок при нулевом fallback и без фиксированных сроков', async () => {
+    show(
+      baseTariff({
+        periods: [],
+        custom_days_enabled: true,
+        price_per_day_kopeks: 0,
+        custom_days_pricing: {
+          price_per_day_kopeks: 900,
+          period_prices: { '45': 300000 },
+          discounts_by_days: { '45': { period: 10, devices: 0 } },
+          default_device_discount_percent: 0,
+          device_price_kopeks: 0,
+        },
+      }),
+      { subscriptionId: 7 },
+    );
+    expect(screen.queryByText('subscription.noPeriodsAvailable')).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'subscription.customDays.title' }));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '45' } });
+    expect(screen.getByText('9 ₽subscription.customDays.perDay')).toBeTruthy();
+    expect(displayedTotal()).toContain('2700\u00a0₽');
+
+    await clickPurchase();
+    await waitFor(() => expect(api.purchaseTariff).toHaveBeenCalledTimes(1));
+    expect(api.purchaseTariff).toHaveBeenCalledWith(
+      1,
+      45,
+      undefined,
+      7,
+      expect.stringMatching(UUIDV4),
+    );
+    expect(api.previewTariffPurchase).not.toHaveBeenCalled();
+  });
+});
+
+describe('предвыбор срока при покупке', () => {
+  it.each([
+    [true, 90, 810],
+    [undefined, 30, 300],
+  ])(
+    'is_highlighted=%s у второго срока: итог и запрос за %i дней',
+    async (highlighted, days, price) => {
+      show(baseTariff({ periods: [period(30, 30000), period(90, 81000, highlighted)] }));
+      expect(displayedTotal()).toContain(`${price}\u00a0₽`);
+
+      await clickPurchase();
+      await waitFor(() => expect(api.purchaseTariff).toHaveBeenCalledTimes(1));
+      expect(api.purchaseTariff).toHaveBeenCalledWith(
+        1,
+        days,
+        undefined,
+        undefined,
+        expect.stringMatching(UUIDV4),
+      );
+      expect(api.previewTariffPurchase).not.toHaveBeenCalled();
+    },
+  );
 });
