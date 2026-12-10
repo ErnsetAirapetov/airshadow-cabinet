@@ -68,7 +68,7 @@ export function TariffPurchaseForm({
   const formatPrice = (kopeks: number) =>
     kopeks === 0
       ? t('subscription.free', 'Бесплатно')
-      : `${formatAmount(kopeks / 100)} ${currencySymbol}`;
+      : `${formatAmount(kopeks / 100)}\u00A0${currencySymbol}`;
 
   // ⚠️ Подпись срока — ОДНО правило на весь простой режим (#71). Прежде здесь
   // показывался `period.label` от бэкенда («1 месяц»), а экран оплаты писал

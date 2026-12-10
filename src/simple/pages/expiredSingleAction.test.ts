@@ -486,6 +486,13 @@ const PAGE = 'src/simple/pages/Subscription.tsx';
 const ACTION_BLOCK = 'src/simple/components/subscription/ExpiredSubscriptionAction.tsx';
 /** Апстримная карточка — пара «искомые строки в коде вообще встречаются». */
 const UPSTREAM_CARD = 'src/components/dashboard/SubscriptionCardExpired.tsx';
+/**
+ * Продление в апстриме v1.83 ушло с карточки на отдельный экран
+ * `src/pages/RenewSubscription.tsx` — живой экземпляр якоря
+ * `subscriptionApi.renewSubscription` ищется теперь по обоим файлам.
+ * Запреты ниже (у нас оплаты с карточки нет) от переезда не меняются.
+ */
+const UPSTREAM_RENEW = 'src/pages/RenewSubscription.tsx';
 
 function read(path: string): string {
   // ⚠️ `\r\n` → `\n`: рабочая копия на Windows, а разбор ниже построчный.
@@ -501,6 +508,7 @@ const pageSource = read(PAGE);
 const pageCode = stripComments(pageSource);
 const actionBlockCode = stripComments(read(ACTION_BLOCK));
 const upstreamCardCode = stripComments(read(UPSTREAM_CARD));
+const upstreamRenewCode = stripComments(read(UPSTREAM_RENEW));
 
 /**
  * Блоки ВЕРХНЕГО УРОВНЯ страницы — вместе с условиями их отрисовки.
@@ -639,8 +647,10 @@ describe('оплаты с карточки нет ни на странице, н
     // Пара «разбор удался»: строки настоящие, а не опечатки, при которых
     // «их здесь нет» проходит всегда.
     expect(upstreamCardCode.length).toBeGreaterThan(3000);
+    expect(upstreamRenewCode.length).toBeGreaterThan(3000);
     for (const anchor of SUBSCRIPTION_ACTION_ANCHORS) {
-      expect(`${anchor}: ${upstreamCardCode.includes(anchor)}`).toBe(`${anchor}: true`);
+      const present = upstreamCardCode.includes(anchor) || upstreamRenewCode.includes(anchor);
+      expect(`${anchor}: ${present}`).toBe(`${anchor}: true`);
     }
   });
 

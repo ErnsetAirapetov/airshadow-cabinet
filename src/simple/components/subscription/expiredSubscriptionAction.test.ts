@@ -43,6 +43,12 @@ const EXPIRED_CARD = 'src/simple/components/dashboard/SubscriptionCardExpired.ts
 const PAGE = 'src/simple/pages/Subscription.tsx';
 /** Апстримная карточка — пара «нужные сочетания в коде вообще встречаются». */
 const UPSTREAM_CARD = 'src/components/dashboard/SubscriptionCardExpired.tsx';
+/**
+ * В апстриме v1.83 продление ушло с карточки на экран `src/pages/RenewSubscription.tsx`:
+ * иголка `subscriptionApi.renewSubscription` ищется по карточке ИЛИ экрану —
+ * пара «иголки настоящие» от переезда остаётся живой.
+ */
+const UPSTREAM_RENEW = 'src/pages/RenewSubscription.tsx';
 /** Общий запрос баланса простого режима — там живёт связка «ключ + queryFn». */
 const BALANCE_WIDGET = 'src/simple/components/BalanceWidget.tsx';
 /** Адрес оплаты живёт здесь — модуль берёт его оттуда, а не пишет литералом. */
@@ -62,6 +68,7 @@ const actionState = stripComments(read(ACTION_STATE));
 const card = stripComments(read(EXPIRED_CARD));
 const page = stripComments(read(PAGE));
 const upstream = stripComments(read(UPSTREAM_CARD));
+const upstreamRenew = stripComments(read(UPSTREAM_RENEW));
 const balanceWidget = stripComments(read(BALANCE_WIDGET));
 const purchaseCta = stripComments(read(PURCHASE_CTA));
 
@@ -149,7 +156,8 @@ describe('разбор удался', () => {
     // ровно тот механизм, который простой режим унёс на экран оплаты, — значит
     // иголки настоящие.
     for (const needle of [...PAYMENT_NEEDLES, ...BALANCE_DECISION_NEEDLES]) {
-      expect(`${needle}: ${upstream.includes(needle)}`).toBe(`${needle}: true`);
+      const present = upstream.includes(needle) || upstreamRenew.includes(needle);
+      expect(`${needle}: ${present}`).toBe(`${needle}: true`);
     }
   });
 });
