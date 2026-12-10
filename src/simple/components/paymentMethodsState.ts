@@ -61,3 +61,56 @@ export function resolveAccentedMethodId(methods: PaymentMethod[] | undefined): s
 export function topUpHref(methodId: string, search = ''): string {
   return `/balance/top-up/${methodId}${search}`;
 }
+
+/**
+ * Минимум суммы, который method примет с учётом под-опции (задача #84).
+ *
+ * Копия апстримного правила `selectedOptionMinimum` из `src/pages/TopUpAmount.tsx`
+ * (v1.82, CisPay): эффективный минимум — `max(min_amount_kopeks метода,
+ * min_amount_kopeks выбранной опции)`. У опции поля может не быть — тогда
+ * участвует только метод. Сторож `paymentMethodsState.test.ts` читает апстримный
+ * файл текстом: пропадёт правило в апстриме или перестанет быть `Math.max` —
+ * покраснеет копия.
+ *
+ * ⚠️ Чистый модуль, тип из `@/types` — `import type`, alias к значениям не тянем.
+ */
+export function resolveEffectiveMinKopeks(
+  method: Pick<PaymentMethod, 'min_amount_kopeks' | 'options'>,
+  selectedOptionId?: string | null,
+): number {
+  const optionMinimum =
+    method.options?.find((option) => option.id === selectedOptionId)?.min_amount_kopeks ?? 0;
+  return Math.max(method.min_amount_kopeks, optionMinimum);
+}
+
+/**
+ * Подсказки-требования способа оплаты на карточке (задача #84, v1.81–v1.83).
+ *
+ * Правила — копии из апстримного экрана суммы: контакт требует `antilopay`
+ * (email, v1.81 `60311a84`) и `payhot` с опцией `sberpay` (телефон, v1.83
+ * `616b7001`). Здесь — списки литералов id; расхождение с апстримом ловит
+ * сторож в `paymentMethodsState.test.ts`, он же сверяет, что проверка
+ * `requiresPaymentPhone` в апстримном `PaymentPhoneInput.tsx` осталась той же.
+ *
+ * ⚠️ Это про видимость требования ДО входа в экран суммы: список методов
+ * апстрим рендерит без подсказок, простой режим кладёт их на карточку, чтобы
+ * человек не выбирал способ вслепую. Строки — НАШИ (`simple:paymentMethods.*`).
+ */
+export interface PaymentMethodHints {
+  requiresEmail: boolean;
+  requiresSberpayPhone: boolean;
+}
+
+const EMAIL_REQUIRED_METHODS = ['antilopay'];
+const SBERPAY_PHONE_METHODS = ['payhot'];
+
+export function resolvePaymentMethodHints(
+  method: Pick<PaymentMethod, 'id' | 'options'>,
+): PaymentMethodHints {
+  return {
+    requiresEmail: EMAIL_REQUIRED_METHODS.includes(method.id),
+    requiresSberpayPhone:
+      SBERPAY_PHONE_METHODS.includes(method.id) &&
+      (method.options?.some((option) => option.id === 'sberpay') ?? false),
+  };
+}

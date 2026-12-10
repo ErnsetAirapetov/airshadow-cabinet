@@ -3,8 +3,13 @@ import { useNavigate } from 'react-router';
 
 import { useCurrency } from '@/hooks/useCurrency';
 import type { PaymentMethod } from '@/types';
+import { SIMPLE_NS } from '../i18n';
 import { resolveMethodCardSpans, spanClasses } from './paymentMethodsBento';
-import { resolveAccentedMethodId, topUpHref } from './paymentMethodsState';
+import {
+  resolveAccentedMethodId,
+  resolvePaymentMethodHints,
+  topUpHref,
+} from './paymentMethodsState';
 
 /**
  * Блок карточек способов пополнения — один компонент на два экрана (задача #55).
@@ -46,6 +51,7 @@ export interface PaymentMethodsGridProps {
 
 export function PaymentMethodsGrid({ methods, search = '' }: PaymentMethodsGridProps) {
   const { t } = useTranslation();
+  const { t: tSimple } = useTranslation(SIMPLE_NS);
   const navigate = useNavigate();
   const { formatAmount, currencySymbol } = useCurrency();
 
@@ -67,6 +73,8 @@ export function PaymentMethodsGrid({ methods, search = '' }: PaymentMethodsGridP
           defaultValue: '',
         });
         const isAccented = method.id === accentedMethodId;
+        // Требования способа (email/телефон) — чистая функция, см. разметку ниже.
+        const methodHints = resolvePaymentMethodHints(method);
 
         return (
           <button
@@ -126,6 +134,22 @@ export function PaymentMethodsGrid({ methods, search = '' }: PaymentMethodsGridP
               {'\u00A0'}
               {currencySymbol}
             </div>
+            {/* Подсказки-требования v1.81–v1.83 (#84): контакт нужен `antilopay`
+                (email) и `payhot` с опцией `sberpay` (телефон СБП-банка). Решает
+                чистая `resolvePaymentMethodHints`, правила — копии апстримных,
+                их расхождение сторожит `paymentMethodsState.test.ts`. Человек
+                видит требование до входа на экран суммы, а не получает ошибку
+                валидации после. Строки — наши (`simple:paymentMethods.*`),
+                апстрим карточку подсказок не показывает: это наше additive
+                упрощение пути, не правка апстримной страницы. */}
+            {(methodHints.requiresEmail || methodHints.requiresSberpayPhone) && (
+              <div className="mt-1.5 text-xs text-dark-500">
+                {methodHints.requiresEmail && <div>{tSimple('paymentMethods.hintEmail')}</div>}
+                {methodHints.requiresSberpayPhone && (
+                  <div>{tSimple('paymentMethods.hintPhoneSberpay')}</div>
+                )}
+              </div>
+            )}
           </button>
         );
       })}
