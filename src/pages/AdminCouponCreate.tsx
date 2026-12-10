@@ -1,3 +1,4 @@
+import { getLocalizedApiErrorMessage } from '../utils/api-error-display';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -7,7 +8,7 @@ import { couponsApi, type CouponBatchCreated } from '../api/coupons';
 import { tariffsApi } from '../api/tariffs';
 import { usePlatform } from '../platform/hooks/usePlatform';
 import { copyToClipboard } from '../utils/clipboard';
-import { getApiErrorMessage } from '../utils/api-error';
+
 import { BackIcon, CheckIcon, CopyIcon, DownloadIcon } from '@/components/icons';
 
 const downloadLinksFile = (batch: CouponBatchCreated | { id: number; links: string[] }) => {
@@ -54,7 +55,7 @@ export default function AdminCouponCreate() {
       setCreated(batch);
     },
     onError: (err) => {
-      setServerError(getApiErrorMessage(err, t('admin.coupons.errors.createFailed')));
+      setServerError(getLocalizedApiErrorMessage(err, t('admin.coupons.errors.createFailed'), t));
     },
   });
 
@@ -102,11 +103,11 @@ export default function AdminCouponCreate() {
         </div>
 
         <div className="mb-4 rounded-xl border border-dark-700 bg-dark-800 p-4">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-medium text-dark-200">
               {t('admin.coupons.created.linksLabel', { count: created.links.length })}
             </span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 onClick={handleCopyAll}
                 className="flex items-center gap-1.5 rounded-lg bg-dark-700 px-3 py-1.5 text-sm text-dark-200 transition-colors hover:bg-dark-600"
@@ -153,7 +154,7 @@ export default function AdminCouponCreate() {
         {!capabilities.hasBackButton && (
           <button
             onClick={() => navigate('/admin/coupons')}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-dark-700 bg-dark-800 transition-colors hover:border-dark-600"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dark-700 bg-dark-800 transition-colors hover:border-dark-600"
           >
             <BackIcon />
           </button>

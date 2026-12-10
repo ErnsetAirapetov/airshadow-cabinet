@@ -1,15 +1,22 @@
-import { useState } from 'react';
+import { getLocalizedApiErrorMessage } from '../utils/api-error-display';
+import { isUncertainPurchaseOutcome } from '@/utils/api-error';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Navigate, useNavigate, useParams } from 'react-router';
+import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { subscriptionApi } from '../api/subscription';
 import { useTheme } from '../hooks/useTheme';
 import { getGlassColors } from '../utils/glassTheme';
 import { getMonthlyPriceKopeks } from '../utils/pricing';
+import { pickBestValue } from '../utils/bestValue';
 import { useCurrency } from '../hooks/useCurrency';
 import { useHaptic } from '../platform';
 import InsufficientBalancePrompt from '../components/InsufficientBalancePrompt';
 import { WebBackButton } from '../components/WebBackButton';
+import { BEST_VALUE_BORDER, BestValueBadge } from '../components/subscription/BestValueBadge';
+import { PageSkeleton, Skeleton } from '../components/ui/skeleton';
+import { DailyPausePanel } from '../components/subscription/manage/DailyPausePanel';
+import { canOpenTariffSwitch, needsTariff, tariffSelectionPath } from '../utils/legacySubscription';
 
 export default function RenewSubscription() {
   const { subscriptionId } = useParams<{ subscriptionId: string }>();
@@ -27,7 +34,7 @@ export default function RenewSubscription() {
   const [error, setError] = useState<string | null>(null);
 
   // Load subscription detail for tariff name
-  const { data: subscriptionResponse } = useQuery({
+  const { data: subscriptionResponse, isLoading: isSubscriptionLoading } = useQuery({
     queryKey: ['subscription', subId],
     queryFn: () => subscriptionApi.getSubscription(subId),
     enabled: !!subId,
@@ -39,10 +46,18 @@ export default function RenewSubscription() {
   const { data: options, isLoading } = useQuery({
     queryKey: ['renewal-options', subId],
     queryFn: () => subscriptionApi.getRenewalOptions(subId),
-    enabled: !!subId,
+    enabled: !!subId && !!subscription && !(subscription.is_daily && !subscription.is_trial),
     staleTime: 0,
     refetchOnMount: 'always',
   });
+
+  // Отмеченный оператором вариант выбираем сразу, как только приехал список.
+  // Без отметки выбор остаётся за человеком: сами выгоду не выдумываем.
+  useEffect(() => {
+    if (selectedPeriod !== null) return;
+    const best = pickBestValue(options);
+    if (best) setSelectedPeriod(best.period_days);
+  }, [options, selectedPeriod]);
 
   // Load balance
   const { data: purchaseOptions } = useQuery({
@@ -53,7 +68,9 @@ export default function RenewSubscription() {
   const balanceKopeks = purchaseOptions?.balance_kopeks ?? 0;
 
   const renewMutation = useMutation({
-    mutationFn: (periodDays: number) => subscriptionApi.renewSubscription(periodDays, subId),
+    retry: false,
+    mutationFn: (periodDays: number) =>
+      subscriptionApi.renewSubscription(periodDays, subId, subscription?.end_date),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['subscription', subId] });
       queryClient.invalidateQueries({ queryKey: ['subscriptions-list'] });
@@ -62,6 +79,10 @@ export default function RenewSubscription() {
       navigate(`/subscriptions/${subId}`, { replace: true });
     },
     onError: (err: unknown) => {
+      if (isUncertainPurchaseOutcome(err)) {
+        setError(t('subscription.purchaseOutcomeUnknown'));
+        return;
+      }
       const detail =
         err && typeof err === 'object' && 'response' in err
           ? ((err as { response?: { data?: { detail?: unknown } } }).response?.data?.detail ?? null)
@@ -74,7 +95,7 @@ export default function RenewSubscription() {
           return;
         }
       }
-      setError(typeof detail === 'string' ? detail : t('common.error'));
+      setError(getLocalizedApiErrorMessage(err, t('common.error'), t));
     },
   });
 
@@ -88,11 +109,20 @@ export default function RenewSubscription() {
     return <Navigate to="/subscriptions" replace />;
   }
 
-  if (isLoading) {
+  // Старая подписка (куплена в классике, тарифа нет): продлевать нечего, бот
+  // отдаёт пустой список — уводим на витрину тарифов с этой подпиской.
+  if (needsTariff(subscription)) {
+    return <Navigate to={tariffSelectionPath(subId)} replace />;
+  }
+
+  if (isLoading || isSubscriptionLoading) {
     return (
-      <div className="flex min-h-64 items-center justify-center">
-        <div className="h-10 w-10 animate-spin rounded-full border-2 border-accent-500 border-t-transparent" />
-      </div>
+      <PageSkeleton leading={1} titleWidth="w-56" className="space-y-5">
+        <Skeleton variant="card" className="h-16" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Skeleton variant="card" count={4} className="h-20" />
+        </div>
+      </PageSkeleton>
     );
   }
 
@@ -125,12 +155,32 @@ export default function RenewSubscription() {
           {t('common.balance', 'Баланс')}
         </span>
         <span className="text-base font-semibold" style={{ color: g.text }}>
-          {formatAmount(balanceKopeks / 100)} {currencySymbol}
+          {formatAmount(balanceKopeks / 100)}
+          {'\u00A0'}
+          {currencySymbol}
         </span>
       </div>
 
-      {/* Period options */}
-      {!options || options.length === 0 ? (
+      {/* Daily subscriptions use daily billing, not period renewal. */}
+      {subscription?.is_daily && !subscription.is_trial ? (
+        <section
+          className="space-y-4 rounded-2xl p-6"
+          style={{ background: g.cardBg, border: `1px solid ${g.cardBorder}` }}
+        >
+          <p className="text-sm text-dark-300">{t('subscription.dailyRenewalExplanation')}</p>
+          <p className="text-base font-semibold text-dark-50">
+            {t('subscription.dailyRenewalPrice', {
+              price: `${formatAmount((subscription.daily_price_kopeks ?? 0) / 100)}\u00A0${currencySymbol}`,
+            })}
+          </p>
+          <DailyPausePanel subscription={subscription} subscriptionId={subId} />
+          {canOpenTariffSwitch(subscription) && (
+            <Link className="btn-secondary w-full" to={tariffSelectionPath(subId)}>
+              {t('subscription.switchTariff.title')}
+            </Link>
+          )}
+        </section>
+      ) : !options || options.length === 0 ? (
         <div
           className="rounded-2xl p-6 text-center"
           style={{ background: g.cardBg, border: `1px solid ${g.cardBorder}` }}
@@ -145,6 +195,9 @@ export default function RenewSubscription() {
             const isSelected = selectedPeriod === option.period_days;
             const canAfford = balanceKopeks >= option.price_kopeks;
             const perMonth = getMonthlyPriceKopeks(option.price_kopeks, option.period_days);
+            // Выбранный вариант важнее подсказки: рамка выделения уступает
+            // рамке выбора, чтобы не было двух «активных» карточек сразу.
+            const isBestValue = Boolean(option.is_highlighted);
 
             return (
               <button
@@ -154,16 +207,30 @@ export default function RenewSubscription() {
                   setSelectedPeriod(option.period_days);
                   setError(null);
                 }}
-                className="w-full rounded-2xl border p-4 text-left transition-all duration-200"
+                className={`w-full rounded-2xl p-4 text-left transition-all duration-200 ${
+                  isBestValue ? 'border-2' : 'border'
+                }`}
                 style={{
                   background: isSelected
                     ? isDark
                       ? 'rgba(var(--color-accent-400), 0.08)'
                       : 'rgba(var(--color-accent-400), 0.05)'
                     : g.cardBg,
-                  borderColor: isSelected ? 'rgb(var(--color-accent-400))' : g.cardBorder,
+                  borderColor: isBestValue
+                    ? BEST_VALUE_BORDER
+                    : isSelected
+                      ? 'rgb(var(--color-accent-400))'
+                      : g.cardBorder,
+                  // Выбранный выгодный вариант несёт обе метки: жёлтый контур
+                  // снаружи и контур выбора внутри — иначе подсказка пропадала
+                  // ровно тогда, когда человек ей последовал.
+                  boxShadow:
+                    isSelected && isBestValue
+                      ? 'inset 0 0 0 2px rgb(var(--color-accent-400))'
+                      : undefined,
                 }}
               >
+                {isBestValue && <BestValueBadge className="mb-2" />}
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="text-base font-semibold" style={{ color: g.text }}>
@@ -179,17 +246,20 @@ export default function RenewSubscription() {
                     <div className="text-base font-semibold" style={{ color: g.text }}>
                       {option.price_kopeks === 0
                         ? t('subscription.free', 'Бесплатно')
-                        : `${formatAmount(option.price_kopeks / 100)} ${currencySymbol}`}
+                        : `${formatAmount(option.price_kopeks / 100)}\u00A0${currencySymbol}`}
                     </div>
                     {perMonth !== null && (
                       <div className="text-[11px]" style={{ color: g.textSecondary }}>
-                        {formatAmount(perMonth / 100)} {currencySymbol}/
-                        {t('subscription.month', 'мес')}
+                        {formatAmount(perMonth / 100)}
+                        {'\u00A0'}
+                        {currencySymbol}/{t('subscription.month', 'мес')}
                       </div>
                     )}
                     {option.original_price_kopeks && (
                       <div className="text-[11px] line-through" style={{ color: g.textSecondary }}>
-                        {formatAmount(option.original_price_kopeks / 100)} {currencySymbol}
+                        {formatAmount(option.original_price_kopeks / 100)}
+                        {'\u00A0'}
+                        {currencySymbol}
                       </div>
                     )}
                   </div>
@@ -200,7 +270,7 @@ export default function RenewSubscription() {
                       'subscription.insufficientBalanceAmount',
                       'Недостаточно средств. Не хватает {{missing}}',
                       {
-                        missing: `${formatAmount((option.price_kopeks - balanceKopeks) / 100)} ${currencySymbol}`,
+                        missing: `${formatAmount((option.price_kopeks - balanceKopeks) / 100)}\u00A0${currencySymbol}`,
                       },
                     )}
                   </div>
@@ -222,7 +292,7 @@ export default function RenewSubscription() {
       )}
 
       {/* Renew button */}
-      {selectedPeriod && (
+      {!(subscription?.is_daily && !subscription.is_trial) && selectedPeriod && (
         <button
           onClick={() => handleRenew(selectedPeriod)}
           disabled={renewMutation.isPending}
