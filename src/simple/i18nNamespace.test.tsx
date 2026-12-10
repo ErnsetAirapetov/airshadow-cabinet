@@ -185,7 +185,6 @@ function appLikeInstance() {
   instance.init({
     lng: 'ru',
     fallbackLng: 'ru',
-    initImmediate: false,
     interpolation: { escapeValue: false },
     resources: { ru: { translation: { 'common.refresh': 'Обновить' } } },
   });

@@ -33,6 +33,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('../hooks/useTelegramSDK', () => ({
   isInTelegramWebApp: () => telegram.active,
   getTelegramInitData: () => telegram.initData,
+  // ФОРК (712436c2): «Попробовать снова» закрывает мини-апп через
+  // closeTelegramApp() вместо closeMiniApp() с reload-фолбэком.
+  closeTelegramApp: vi.fn(),
   useTelegramSDK: () => ({
     safeAreaInset: { top: 0, bottom: 0 },
     contentSafeAreaInset: { top: 0, bottom: 0 },
@@ -90,7 +93,9 @@ it('displays a delayed logo with unchanged cached branding without user interact
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <Login />
+        {/* ФОРК: у Login проп mode (route-based /login и /register), апстрим
+            переключал режим кнопкой внутри компонента. */}
+        <Login mode="login" />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -150,7 +155,7 @@ it('shows the successful logo retry after the cached preload failed', async () =
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <Login />
+        <Login mode="login" />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -183,11 +188,11 @@ it.each([
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <Login />
+        {/* ФОРК: режим задаётся пропом из маршрута, кнопки переключения нет. */}
+        <Login mode={mode} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  if (mode === 'register') fireEvent.click(screen.getByRole('button', { name: 'auth.register' }));
   fireEvent.change(screen.getByLabelText('auth.email'), {
     target: { value: 'reader@example.com' },
   });
@@ -212,12 +217,15 @@ it.each([true, false])(
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <Login />
+          <Login mode="login" />
         </MemoryRouter>
       </QueryClientProvider>,
     );
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(Boolean(screen.queryByRole('button', { name: 'auth.loginWithEmail' }))).toBe(enabled);
+    // ФОРК: главная кнопка email-формы подписана auth.login (апстрим —
+    // auth.loginWithEmail), поэтому проверяем наличие самой email-формы:
+    // она целиком под `isEmailAuthEnabled` (effective toggle из branding).
+    expect(Boolean(screen.queryByLabelText('auth.email'))).toBe(enabled);
     expect(auth.loginWithTelegram).not.toHaveBeenCalled();
   },
 );
@@ -234,7 +242,7 @@ it('reads refreshed Telegram credentials after a rejected first attempt', async 
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <Login />
+        <Login mode="login" />
       </MemoryRouter>
     </QueryClientProvider>,
   );

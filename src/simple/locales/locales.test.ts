@@ -154,7 +154,6 @@ function instanceFor(lng: string) {
     lng,
     fallbackLng,
     supportedLngs: appLanguages,
-    initImmediate: false,
     interpolation: { escapeValue: false },
   });
   for (const registered of registeredLngs) {
