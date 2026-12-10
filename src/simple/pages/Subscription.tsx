@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router';
 import { subscriptionApi } from '@/api/subscription';
+import { useAuthStore } from '@/store/auth';
+import { useSubscriptionMirror } from '@/hooks/useSubscriptionMirror';
 import { DEVICE_ALIAS_MAX_LENGTH } from '@/constants/devices';
 import { WebBackButton } from '../components/WebBackButton';
 import { useDestructiveConfirm } from '@/platform/hooks/useNativeDialog';
@@ -59,6 +61,7 @@ import {
   resolveSubscriptionInfoRowLayout,
 } from './subscriptionState';
 import { ConnectDeviceButton } from '../components/subscription/ConnectDeviceButton';
+import { MirrorSelector } from '../components/subscription/MirrorSelector';
 import { ExpiredSubscriptionAction } from '../components/subscription/ExpiredSubscriptionAction';
 import { PAGE_RENEW_LABEL_KEY } from '../components/subscription/expiredAction';
 import { TariffChangeOption } from '../components/subscription/TariffChangeOption';
@@ -249,7 +252,11 @@ const CountdownTimer = memo(function CountdownTimer({
  * 4. кнопка подключения — сильный акцент инлайн-стилем, работающий в обеих
  *    темах, без привязки к зоне расхода трафика;
  * 5. кнопка продления (`PurchaseCTAButton`) переехала внутрь карточки, под
- *    кнопку подключения; блок ссылки уехал под пару кнопок.
+ *    кнопку подключения; блок ссылки уехал под пару кнопок;
+ * 6. селектор зеркал подписки (#82) — копия `MirrorSelector` в
+ *    `components/subscription/`, выбор и адрес ссылки через общий
+ *    `@/hooks/useSubscriptionMirror`, ключи запросов подписки и ссылки
+ *    доскоплены `userId` (тот же контракт, что в апстримном файле от v1.81+).
  *
  * Всё остальное на странице осталось как было — упрощать сверх спеки нельзя.
  *
@@ -265,6 +272,7 @@ const CountdownTimer = memo(function CountdownTimer({
  * `default`, как у остальных простых страниц).
  */
 export function SimpleSubscription() {
+  const userId = useAuthStore((state) => state.user?.id);
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { formatAmount, currencySymbol } = useCurrency();
@@ -318,14 +326,14 @@ export function SimpleSubscription() {
   // страницы, возврат назад в список и удаление истёкшей подписки. Все четыре
   // ветки при одном тарифе и так никогда не срабатывали.
   const { data: subscriptionResponse, isLoading } = useQuery({
-    queryKey: ['subscription', subscriptionId],
+    queryKey: ['subscription', subscriptionId, userId],
     queryFn: () => subscriptionApi.getSubscription(subscriptionId),
     retry: false,
     staleTime: 0,
     refetchOnMount: 'always',
   });
   const { data: connectionLink, isLoading: isConnectionLinkLoading } = useQuery({
-    queryKey: ['connection-link', subscriptionId],
+    queryKey: ['connection-link', subscriptionId, userId],
     queryFn: () => subscriptionApi.getConnectionLink(subscriptionId),
     retry: false,
     staleTime: 0,
@@ -333,7 +341,7 @@ export function SimpleSubscription() {
 
   // Extract subscription from response (null if no subscription)
   const subscription = subscriptionResponse?.subscription ?? null;
-  const displayedConnectionUrl = useMemo(
+  const canonicalConnectionUrl = useMemo(
     () =>
       resolveConnectionUrlForUi({
         mode: connectionLink?.connect_mode,
@@ -359,6 +367,20 @@ export function SimpleSubscription() {
   );
   const shouldHideConnectionLink =
     subscription?.hide_subscription_link || connectionLink?.hide_link;
+
+  // Зеркала подписки (#82): выбор живёт в общем хуке `@/hooks/useSubscriptionMirror`
+  // (ключи `subscription-mirror:<userId>:<subscriptionId>`, только opaque ID в
+  // хранилище), отображаемая ссылка — основная или выбранное зеркало. Без зеркал
+  // `url` отдаёт каноническую ссылку — прежнее поведение страницы один в один.
+  // Скрытая ссылка не показывается: блок ниже по-прежнему под
+  // `displayedConnectionUrl && !shouldHideConnectionLink`, а при
+  // `hide_subscription_link` хуку передаётся `hidden` и список зеркал пуст.
+  const mirrorSelection = useSubscriptionMirror(
+    connectionLink,
+    canonicalConnectionUrl,
+    Boolean(subscription?.hide_subscription_link),
+  );
+  const displayedConnectionUrl = mirrorSelection.url;
 
   // Traffic zone (theme-aware) — called unconditionally at top level
   const usedPercent = trafficData?.traffic_used_percent ?? subscription?.traffic_used_percent ?? 0;
@@ -1048,7 +1070,8 @@ export function SimpleSubscription() {
 
               {/* ─── Subscription URL ─── */}
               {displayedConnectionUrl && !shouldHideConnectionLink && (
-                <div className="mb-5 flex gap-2">
+                <div className="mb-5 flex flex-wrap gap-2">
+                  <MirrorSelector selection={mirrorSelection} />
                   <code
                     className="block min-w-0 flex-1 truncate whitespace-nowrap rounded-[10px] px-3 py-2 font-mono text-[11px] text-dark-400"
                     style={{

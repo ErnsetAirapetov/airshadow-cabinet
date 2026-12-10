@@ -39,7 +39,14 @@
       "title": "Your plan is no longer supported",
       "hint": "Pick another plan — payment works the same way"
     },
-    "expiredRenewAction": "Renew subscription"
+    "expiredRenewAction": "Renew subscription",
+    "mirrors": {
+      "primary": "Primary",
+      "choose": "Connection address: {{label}}",
+      "title": "Connection address",
+      "search": "Find address",
+      "empty": "No address found"
+    }
   },
   "support": {
     "newTicket": "Ask a question",
