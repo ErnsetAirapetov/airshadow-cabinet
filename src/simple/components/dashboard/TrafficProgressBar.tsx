@@ -4,6 +4,7 @@ import { useTrafficZone } from '@/hooks/useTrafficZone';
 import { formatTraffic } from '@/utils/formatTraffic';
 import { useTheme } from '@/hooks/useTheme';
 import { getGlassColors } from '@/utils/glassTheme';
+import { SIMPLE_NS } from '../../i18n';
 
 interface TrafficProgressBarProps {
   usedGb: number;
@@ -11,6 +12,13 @@ interface TrafficProgressBarProps {
   percent: number;
   isUnlimited: boolean;
   compact?: boolean;
+  /**
+   * Managed-учёт без честного остатка (задача #84): полоса не рисует ни
+   * заливку, ни «∞». Признак считает общая `hasUnknownManagedTraffic` из
+   * `@/utils/trafficAccounting`, сюда он приходит готовым флагом — второй
+   * копии правила канон не заводит.
+   */
+  unknownTraffic?: boolean;
 }
 
 const THRESHOLDS = [50, 75, 90];
@@ -21,8 +29,10 @@ export default function TrafficProgressBar({
   percent,
   isUnlimited,
   compact = false,
+  unknownTraffic = false,
 }: TrafficProgressBarProps) {
   const { t } = useTranslation();
+  const { t: tSimple } = useTranslation(SIMPLE_NS);
   const { isDark } = useTheme();
   const g = getGlassColors(isDark);
   const zone = useTrafficZone(percent);
@@ -43,6 +53,27 @@ export default function TrafficProgressBar({
       return `linear-gradient(90deg, ${startColor}, rgb(var(--color-warning-400)), rgb(var(--color-warning-300)), ${zone.mainVar})`;
     return `linear-gradient(90deg, ${startColor}, rgb(var(--color-warning-400)), rgb(var(--color-warning-300)), rgb(var(--color-error-400)))`;
   }, [percent, zone.mainVar, startColor]);
+
+  // ⚠️ Ветка проверена ДО `isUnlimited`, и порядок значим (задача #84): у
+  // managed-подписки с неизвестным остатком `is_unlimited`/`limit === 0` могут
+  // быть истинными — без этого порядка неизвестный managed рисовался бы
+  // безлимитной «бегущей» полосой.
+  if (unknownTraffic) {
+    return (
+      <div role="progressbar" aria-label={tSimple('dashboard.trafficUnknown')}>
+        {/* Пустой трек без заливки: честных данных нет, рисровать проценты нечего */}
+        <div
+          className="relative overflow-hidden"
+          style={{
+            height: barHeight,
+            borderRadius: 10,
+            background: g.trackBg,
+            border: `1px solid ${g.trackBorder}`,
+          }}
+        />
+      </div>
+    );
+  }
 
   if (isUnlimited) {
     return (
@@ -188,7 +219,7 @@ export default function TrafficProgressBar({
       {/* Scale labels */}
       {!compact && limitGb > 0 && (
         <div
-          className="mt-1.5 flex justify-between px-0.5 font-mono text-[10px] font-medium text-dark-50/20"
+          className="mt-1.5 flex justify-between px-0.5 font-mono text-[10px] font-medium text-dark-400"
           aria-hidden="true"
         >
           {[0, 25, 50, 75, 100].map((v) => (

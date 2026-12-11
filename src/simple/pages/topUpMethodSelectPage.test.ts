@@ -87,10 +87,12 @@ describe('состояния экрана сохранены (задача #55)'
     expect(page).toContain("t('balance.selectPaymentMethod')");
   });
 
-  it('спиннер загрузки на месте', () => {
-    // Апстримный экран показывает спиннер, пока запрос способов не ответил.
+  it('скелетон загрузки на месте', () => {
+    // С v1.83 апстримный экран показывает вместо спиннера общие скелетоны
+    // (`skeletonUsage` — храповик), простой режим наследует это.
     expect(page).toContain('isLoading');
-    expect(page).toContain('animate-spin');
+    expect(page).toContain('<SkeletonGroup');
+    expect(page).toContain('<Skeleton variant="card" count={3} className="h-16" />');
   });
 
   it('пустое состояние объяснено текстом', () => {

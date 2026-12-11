@@ -348,7 +348,9 @@ export function SimpleBalance() {
                           </div>
                           <div className={`text-lg font-semibold ${amount.colorClass}`}>
                             {amount.sign}
-                            {formatAmount(amount.value)} {currencySymbol}
+                            {formatAmount(amount.value)}
+                            {'\u00A0'}
+                            {currencySymbol}
                           </div>
                         </div>
                       );

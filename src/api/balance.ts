@@ -43,6 +43,8 @@ export const balanceApi = {
     amountKopeks: number,
     paymentMethod: string,
     paymentOption?: string,
+    customerEmail?: string,
+    paymentPhone?: string,
   ): Promise<{
     payment_id: string;
     payment_url: string;
@@ -50,16 +52,23 @@ export const balanceApi = {
     amount_rubles: number;
     status: string;
     expires_at: string | null;
+    /** Свой экран оплаты (Cashera H2H): строка QR СБП или платёжная ссылка. */
+    qr_payload?: string | null;
   }> => {
     const payload: {
       amount_kopeks: number;
       payment_method: string;
       payment_option?: string;
+      customer_email?: string;
+      payment_phone?: string;
       language?: string;
     } = {
       amount_kopeks: amountKopeks,
       payment_method: paymentMethod,
     };
+    if (customerEmail && paymentMethod === 'antilopay') payload.customer_email = customerEmail;
+    if (paymentMethod === 'payhot' && paymentOption === 'sberpay' && paymentPhone)
+      payload.payment_phone = paymentPhone.trim();
     if (paymentOption) {
       payload.payment_option = paymentOption;
     }

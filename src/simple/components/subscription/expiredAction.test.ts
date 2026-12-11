@@ -437,7 +437,6 @@ describe('обе подписи резолвятся в текст, а не в �
     i18n.init({
       lng: 'ru',
       fallbackLng: 'ru',
-      initImmediate: false,
       interpolation: { escapeValue: false },
     });
     i18n.addResourceBundle('ru', 'translation', upstreamRu, true, true);

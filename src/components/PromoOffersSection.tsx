@@ -1,10 +1,14 @@
+import { localizeOwnedResultMessage } from '../utils/owned-result-message';
+import { getLocalizedApiErrorMessage } from '../utils/api-error-display';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
-import { promoApi, PromoOffer } from '../api/promo';
+import { promoApi, type PromoOffer } from '../api/promo';
+
 import { ClockIcon, CheckIcon, XCircleIcon } from './icons';
 import { useDestructiveConfirm } from '@/platform/hooks/useNativeDialog';
+import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
 
 // Helper functions
 const formatTimeLeft = (
@@ -111,8 +115,7 @@ export default function PromoOffersSection({ className = '' }: PromoOffersSectio
       setTimeout(() => setSuccessMessage(null), 5000);
     },
     onError: (error: unknown) => {
-      const axiosErr = error as { response?: { data?: { detail?: string } } };
-      setErrorMessage(axiosErr.response?.data?.detail || t('promo.offers.activationFailed'));
+      setErrorMessage(getLocalizedApiErrorMessage(error, t('promo.offers.activationFailed'), t));
       setClaimingId(null);
       setTimeout(() => setErrorMessage(null), 5000);
     },
@@ -150,7 +153,9 @@ export default function PromoOffersSection({ className = '' }: PromoOffersSectio
       };
       const detail = axiosErr.response?.data?.detail;
       const message = typeof detail === 'string' ? detail : detail?.message;
-      setErrorMessage(message || t('promo.deactivate.error'));
+      setErrorMessage(
+        getLocalizedApiErrorMessage(error, message || t('promo.deactivate.error'), t),
+      );
 
       setTimeout(() => setErrorMessage(null), 5000);
     },
@@ -256,7 +261,7 @@ export default function PromoOffersSection({ className = '' }: PromoOffersSectio
       {successMessage && (
         <div className="flex items-center gap-3 rounded-xl border border-success-500/30 bg-success-500/10 p-4 text-success-400">
           <CheckIcon />
-          <span>{successMessage}</span>
+          <span>{localizeOwnedResultMessage(successMessage, 'promo', t)}</span>
         </div>
       )}
 
@@ -325,13 +330,13 @@ export default function PromoOffersSection({ className = '' }: PromoOffersSectio
       {/* Loading State */}
       {offersLoading && (
         <div className="card">
-          <div className="flex items-center gap-4">
-            <div className="h-12 w-12 animate-pulse rounded-xl bg-dark-700" />
+          <SkeletonGroup className="flex items-center gap-4">
+            <Skeleton className="h-12 w-12 shrink-0 rounded-xl" />
             <div className="flex-1 space-y-2">
-              <div className="h-5 w-32 animate-pulse rounded bg-dark-700" />
-              <div className="h-4 w-48 animate-pulse rounded bg-dark-700" />
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-4 w-48" />
             </div>
-          </div>
+          </SkeletonGroup>
         </div>
       )}
     </div>

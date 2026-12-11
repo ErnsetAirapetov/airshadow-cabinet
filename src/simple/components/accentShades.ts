@@ -52,7 +52,14 @@ export const MIN_ACCENT_SHADE = 600;
  * проверка непадаема и держит пару только на вид.
  */
 export function lightBlock(css: string): string {
-  return /\n\s*\.light\s*\{([\s\S]*?)\n\s*\}/.exec(css)?.[1] ?? '';
+  // В v1.83 апстрим завёл перед ремапом короткий `.light { color-scheme: light; }`.
+  // Ремапы живут в блоке с CSS-переменными, поэтому разбор берёт тот `.light`,
+  // внутри которого есть `--color-`; первый попавшийся переживал бы подмену
+  // ремапа декоративным блоком.
+  for (const found of css.matchAll(/\n\s*\.light\s*\{([\s\S]*?)\n\s*\}/g)) {
+    if (found[1].includes('--color-')) return found[1];
+  }
+  return '';
 }
 
 /**

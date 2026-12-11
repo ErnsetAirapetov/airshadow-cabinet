@@ -825,3 +825,103 @@ describe('механики апстримного экрана перенесе�
     expect(steps).toEqual([...steps].sort((left, right) => left - right));
   });
 });
+
+/**
+ * Платёжный контракт v1.81–v1.83 унаследован из апстрима (задача #84).
+ *
+ * ⚠️ Каждое поле проверяется парно: литерал обязан быть и на нашей странице,
+ * и в апстримном `src/pages/TopUpAmount.tsx` — пропажа в апстриме (правило
+ * сняли) красит сторож так же, как потеря у нас (наследствие не перенесли).
+ * Проверка ведётся по ТЕКСТУ БЕЗ КОММЕНТАРИЕВ: разбор выше по этому файлу
+ * уже работает так, упоминание в докстринге не должно проходить за код.
+ */
+describe('платёжный контракт v1.81–v1.83 (#84)', () => {
+  const upstream = stripComments(rawUpstreamPage);
+
+  it('разбор апстримного экрана удался — иначе пара ниже сверяла бы пустоту', () => {
+    expect(rawUpstreamPage.length).toBeGreaterThan(8000);
+    expect(upstream).toContain('export default function TopUpAmount(');
+  });
+
+  const PAIRED: Array<[string, string]> = [
+    ['email-гейт antilopay', "method.id === 'antilopay'"],
+    ['email аккаунта как значение по умолчанию', 'paymentEmail ?? userEmail'],
+    ['trim контакта в запрос', 'customerEmail.trim()'],
+    ['телефон SberPay — по способу и опции', 'requiresPaymentPhone(method?.id, selectedOption)'],
+    ['trim телефона в запрос', 'paymentPhone.trim()'],
+    ['QR-поле ответа', 'qr_payload?: string | null;'],
+    ['QR-ветка до авторетиректа', 'if (data.qr_payload) {'],
+    ['рендер QR', '<QRCodeSVG value={qrPayload} size={192} level="M" includeMargin={false} />'],
+    [
+      'имя конфига важнее подписи',
+      "method.name || t(`balance.paymentMethods.${methodKey}.name`, { defaultValue: '' })",
+    ],
+    ['срезание плавающоточечного шума', 'Math.ceil(kopeks - Number.EPSILON * Math.abs(kopeks))'],
+  ];
+
+  it.each(PAIRED)('%s — и у нас, и в апстриме', (_what, literal) => {
+    expect(page, `не перенесено: ${literal}`).toContain(literal);
+    expect(upstream, `пропало в апстриме: ${literal}`).toContain(literal);
+  });
+
+  it('минимум под-опции считает чистая resolveEffectiveMinKopeks, а не формула в разметке', () => {
+    // Сам вызов на странице — один источник диапазона для заголовка,
+    // предзаполнения и кнопок.
+    expect(page).toContain("from '../components/paymentMethodsState'");
+    expect(
+      countOf(page, 'resolveEffectiveMinKopeks(method, selectedOption)'),
+    ).toBeGreaterThanOrEqual(2);
+    // Формулы `Math.max(method.min_amount_kopeks, ...)` на странице нет —
+    // иначе правило жило бы в двух местах.
+    expect(page).not.toContain('Math.max(method.min_amount_kopeks');
+  });
+
+  it('QR-ветка стоит ДО open_url_direct — автоматического ухода нет', () => {
+    const qr = page.indexOf('if (data.qr_payload) {');
+    const direct = page.indexOf('method?.open_url_direct && !isTelegramDeepLink');
+
+    expect(qr).toBeGreaterThan(-1);
+    expect(direct).toBeGreaterThan(qr);
+  });
+
+  it('контакты проверяются до rate limit (апстримный порядок #84)', () => {
+    const submit = page.indexOf('const handleSubmit = () => {');
+    const body = balancedFrom(page, page.indexOf('{', submit), '{', '}');
+    const phone = body.indexOf("t('balance.paymentPhoneInvalid')");
+    const email = body.indexOf("t('balance.paymentEmailInvalid')");
+    const rate = body.indexOf('checkRateLimit(');
+
+    expect(phone).toBeGreaterThan(-1);
+    expect(email).toBeGreaterThan(-1);
+    expect(phone).toBeLessThan(rate);
+    expect(email).toBeLessThan(rate);
+    // И в апстриме тем же порядком — иначе пара выше бессмысленна.
+    const upstreamBody = balancedFrom(
+      upstream,
+      upstream.indexOf('{', upstream.indexOf('const handleSubmit = () => {')),
+      '{',
+      '}',
+    );
+    expect(upstreamBody.indexOf("t('balance.paymentPhoneInvalid')")).toBeLessThan(
+      upstreamBody.indexOf('checkRateLimit('),
+    );
+  });
+
+  it('сброс QR при новой отправке и ветка без qr_payload сохраняют поведение', () => {
+    const submit = page.indexOf('const handleSubmit = () => {');
+    const body = balancedFrom(page, page.indexOf('{', submit), '{', '}');
+
+    expect(body).toContain('setQrPayload(null);');
+    // Без QR-поля ответ по-прежнему даёт текстовую подсказку панели.
+    expect(page).toContain("t('balance.clickToOpenPayment')");
+  });
+
+  it('телефон сбрасывается при смене способа/опции — как в апстриме', () => {
+    const effect = useEffectCalls(page).find(
+      (call) => call.includes('setPaymentPhone') && call.includes('method?.id, selectedOption'),
+    );
+
+    expect(effect, 'эффект сброса телефона не найден').toBeTruthy();
+    expect(upstream).toContain('setPaymentPhone(');
+  });
+});

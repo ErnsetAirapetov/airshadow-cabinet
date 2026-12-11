@@ -15,6 +15,7 @@ import {
   TicketIcon,
 } from '@/components/icons';
 import { StatCard } from '../components/stats';
+import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
 
 const PAGE_SIZE = 50;
 
@@ -44,7 +45,7 @@ export default function AdminCoupons() {
           {!capabilities.hasBackButton && (
             <button
               onClick={() => navigate('/admin')}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-dark-700 bg-dark-800 transition-colors hover:border-dark-600"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dark-700 bg-dark-800 transition-colors hover:border-dark-600"
             >
               <BackIcon />
             </button>
@@ -97,9 +98,9 @@ export default function AdminCoupons() {
 
       {/* Batches List */}
       {isLoading ? (
-        <div className="flex items-center justify-center py-12">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent-500 border-t-transparent" />
-        </div>
+        <SkeletonGroup className="space-y-3">
+          <Skeleton variant="card" count={3} className="h-16" />
+        </SkeletonGroup>
       ) : batches.length === 0 ? (
         <div className="py-12 text-center">
           <p className="text-dark-400">{t('admin.coupons.noBatches')}</p>

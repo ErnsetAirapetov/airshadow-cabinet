@@ -165,8 +165,8 @@ describe('функциональность формы покупки не пот
     // ⚠️ Дословная оговорка владельца: «главное чтобы работало». Периоды —
     // не вся форма, и рядом с ними живут вещи, которых на экране оплаты нет
     // вовсе. Мутация «вычистить форму под общий вид» краснеет здесь.
-    expect(form).toContain('subscriptionApi.purchaseWithSbpRecurring(tariff.id)');
-    expect(form).toContain('subscriptionApi.purchaseWithLavaRecurring(tariff.id)');
+    expect(form).toContain('subscriptionApi.purchaseWithSbpRecurring(tariff.id, subscriptionId)');
+    expect(form).toContain('subscriptionApi.purchaseWithLavaRecurring(tariff.id, subscriptionId)');
     expect(form).toContain('sbpPurchaseEnabled');
     expect(form).toContain('lavaPurchaseEnabled');
   });

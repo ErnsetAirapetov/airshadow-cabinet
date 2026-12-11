@@ -11,7 +11,12 @@
     "errorTitle": "Could not load the subscription",
     "errorHint": "Looks like the server is unreachable.",
     "retry": "Try again",
-    "timeLeftUnderMinute": "Less than a minute"
+    "timeLeftUnderMinute": "Less than a minute",
+    "trafficUnknown": "No traffic data yet"
+  },
+  "paymentMethods": {
+    "hintEmail": "Email required to pay",
+    "hintPhoneSberpay": "SberPay needs a phone linked to SberBank Online"
   },
   "news": {
     "title": "News",

@@ -136,7 +136,7 @@ export function SimpleSubscriptionPayment() {
         return subscriptionApi.purchaseTariff(plan.tariffId, periodDays, undefined, subId);
       }
 
-      return subscriptionApi.renewSubscription(periodDays, subId);
+      return subscriptionApi.renewSubscription(periodDays, subId, subscription?.end_date);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['subscription', subId] });

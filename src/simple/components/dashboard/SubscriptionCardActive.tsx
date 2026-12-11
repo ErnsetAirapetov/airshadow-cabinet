@@ -3,11 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { UseMutationResult } from '@tanstack/react-query';
 import TrafficProgressBar from './TrafficProgressBar';
+import { resolveTrafficValueKind } from './trafficView';
 import { useTheme } from '@/hooks/useTheme';
 import { useTrafficZone } from '@/hooks/useTrafficZone';
 import { formatTraffic } from '@/utils/formatTraffic';
+import { hasUnknownManagedTraffic } from '@/utils/trafficAccounting';
+import ManagedTrafficSummary from '../subscription/ManagedTrafficSummary';
 import { getGlassColors } from '@/utils/glassTheme';
-import { CalendarIcon, RefreshIcon } from '@/components/icons';
+import { CalendarIcon, RefreshIcon, SparklesIcon } from '@/components/icons';
 import type { Subscription } from '@/types';
 import { ConnectDeviceButton } from '../subscription/ConnectDeviceButton';
 import { SIMPLE_NS } from '../../i18n';
@@ -21,6 +24,13 @@ import { resolveRenewHref, resolveTimeLeftDisplay } from '../../pages/dashboardS
  * упрощено относительно апстрима: убран индикатор зоны расхода (осталась метка
  * пробного периода), убрана ссылка «Посмотреть подписку», остаток дней
  * кликабелен и ведёт на продление.
+ *
+ * ⚠️ С #84 карточка несёт managed-трафик v1.81–v1.83: признак
+ * «учёт managed, а честного остатка нет» считает общая
+ * `hasUnknownManagedTraffic` (`@/utils/trafficAccounting`), строку сводки —
+ * наша копия `ManagedTrafficSummary`. Неизвестный managed печатает прочерк,
+ * а не безлимит; legacy-подписке `unknownTraffic` не бывает, её вид не
+ * менялся.
  *
  * ⚠️ Порядок блоков перебран в #72 и держится на одном правиле: сверху то, зачем
  * человек пришёл. Метка триала → плитки «Тариф» и «Осталось» → кнопка
@@ -49,6 +59,10 @@ interface SubscriptionCardActiveProps {
     traffic_used_gb: number;
     traffic_used_percent: number;
     is_unlimited: boolean;
+    traffic_accounting_mode?: 'legacy' | 'managed';
+    traffic_remaining_gb?: number | null;
+    base_traffic_remaining_gb?: number | null;
+    next_traffic_refresh_at?: string | null;
   } | null;
   refreshTrafficMutation: UseMutationResult<unknown, unknown, void, unknown>;
   trafficRefreshCooldown: number;
@@ -70,6 +84,12 @@ export default function SubscriptionCardActive({
   const usedPercent = trafficData?.traffic_used_percent ?? subscription.traffic_used_percent;
   const usedGb = trafficData?.traffic_used_gb ?? subscription.traffic_used_gb;
   const isUnlimited = trafficData?.is_unlimited ?? subscription.traffic_limit_gb === 0;
+  // ⚠️ Managed-учёт без честного остатка (#84): признак считает общая
+  // `hasUnknownManagedTraffic` (апстрим, `@/utils/trafficAccounting`) — своей
+  // копии правила канон не заводит. Legacy-подписке он никогда не бывает
+  // истинным: режим там не `managed`, поведение прежних карточек не меняется.
+  const unknownTraffic = hasUnknownManagedTraffic(subscription, trafficData);
+  const trafficValueKind = resolveTrafficValueKind({ unknownTraffic, isUnlimited });
   // Рамка карточки по-прежнему красится зоной расхода — крупная цифра процента
   // ушла (#72), сам сигнал остался.
   const zone = useTrafficZone(usedPercent);
@@ -130,21 +150,7 @@ export default function SubscriptionCardActive({
       {subscription.is_trial && (
         <div className="mb-3 flex items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded-md border border-accent-400/25 bg-accent-400/10 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-widest text-accent-400">
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <path
-                d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <SparklesIcon className="h-2.5 w-2.5" />
             {t('subscription.trialStatus')}
           </span>
         </div>
@@ -172,7 +178,7 @@ export default function SubscriptionCardActive({
           <div className="min-w-0 truncate text-base font-bold leading-tight tracking-tight text-dark-50">
             {subscription.tariff_name || t('subscription.currentPlan')}
           </div>
-          <div className="mt-0.5 font-mono text-[10px] text-dark-50/30">
+          <div className="mt-0.5 font-mono text-[10px] text-dark-400">
             {t('dashboard.validUntil', { date: formattedDate })}
           </div>
         </Link>
@@ -191,7 +197,7 @@ export default function SubscriptionCardActive({
                 : `1px solid ${g.innerBorder}`,
           }}
         >
-          <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-dark-50/35">
+          <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-dark-400">
             <div
               className="flex h-6 w-6 items-center justify-center rounded-[7px] transition-colors duration-300"
               style={{
@@ -235,7 +241,7 @@ export default function SubscriptionCardActive({
                 >
                   {timeLeftValue}
                 </span>
-                <span className="text-xs font-medium text-dark-50/25">{timeLeftLabel}</span>
+                <span className="text-xs font-medium text-dark-400">{timeLeftLabel}</span>
               </>
             )}
           </div>
@@ -268,19 +274,24 @@ export default function SubscriptionCardActive({
            «убрали трафик», а перестали повторять его трижды. */}
       <div>
         <div className="mb-2.5 flex items-center justify-between">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-dark-50/40">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-dark-400">
             {t('subscription.traffic')}
           </span>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-[11px] text-dark-50/30">
-              {isUnlimited
-                ? formatTraffic(usedGb)
-                : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
+            <span className="font-mono text-[11px] text-dark-400">
+              {/* Значение считает чистая `resolveTrafficValueKind` (#84):
+                  неизвестный managed — прочерк, и он проверяется ПЕРВЫМ,
+                  иначе managed без остатка выглядел бы безлимитом. */}
+              {trafficValueKind === 'unknown'
+                ? '—'
+                : trafficValueKind === 'unlimited'
+                  ? formatTraffic(usedGb)
+                  : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
             </span>
             <button
               onClick={() => refreshTrafficMutation.mutate()}
               disabled={refreshTrafficMutation.isPending || trafficRefreshCooldown > 0}
-              className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-dark-50/30 transition-colors hover:bg-dark-50/[0.05] hover:text-dark-50/50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-dark-400 transition-colors hover:bg-dark-50/[0.05] hover:text-dark-50/50 disabled:cursor-not-allowed disabled:opacity-50"
               aria-label={t('common.refresh')}
             >
               <RefreshIcon className="h-3 w-3" spinning={refreshTrafficMutation.isPending} />
@@ -289,7 +300,7 @@ export default function SubscriptionCardActive({
           </div>
         </div>
         {subscription.traffic_reset_mode && subscription.traffic_reset_mode !== 'NO_RESET' && (
-          <div className="mb-2 text-[10px] text-dark-50/25">
+          <div className="mb-2 text-[10px] text-dark-400">
             {t(`subscription.trafficReset.${subscription.traffic_reset_mode}`)}
           </div>
         )}
@@ -298,8 +309,12 @@ export default function SubscriptionCardActive({
           limitGb={subscription.traffic_limit_gb}
           percent={usedPercent}
           isUnlimited={isUnlimited}
+          unknownTraffic={unknownTraffic}
           compact
         />
+        {/* Сводка managed-трафика (#84): у legacy не рисует ничего, у
+            unknown managed печатает прочерки — тот же порядок, что в апстриме. */}
+        <ManagedTrafficSummary subscription={subscription} refreshed={trafficData} />
       </div>
     </div>
   );

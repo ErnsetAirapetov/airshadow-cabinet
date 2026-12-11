@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { NewsIcon } from '@/components/icons';
+import { Skeleton } from '@/components/ui/skeleton';
 import { SIMPLE_NS } from '../../i18n';
 
 /**
@@ -52,18 +53,18 @@ export function NewsFeedSkeleton() {
   return (
     <NewsStateShell>
       <div className="mb-8 space-y-3">
-        <div className="h-5 w-40 animate-pulse rounded bg-dark-700" />
+        <Skeleton className="h-5 w-40" />
         <div className="flex flex-wrap gap-1.5">
-          <div className="h-11 w-20 animate-pulse rounded-lg bg-dark-700" />
-          <div className="h-11 w-24 animate-pulse rounded-lg bg-dark-700" />
-          <div className="h-11 w-16 animate-pulse rounded-lg bg-dark-700" />
+          <Skeleton className="h-11 w-20" />
+          <Skeleton className="h-11 w-24" />
+          <Skeleton className="h-11 w-16" />
         </div>
       </div>
       <div className="space-y-4">
-        <div className="h-[220px] animate-pulse rounded-2xl bg-dark-800" />
+        <Skeleton variant="card" className="h-[220px]" />
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="h-[210px] animate-pulse rounded-[14px] bg-dark-800" />
-          <div className="h-[210px] animate-pulse rounded-[14px] bg-dark-800" />
+          <Skeleton variant="card" className="h-[210px] rounded-[14px]" />
+          <Skeleton variant="card" className="h-[210px] rounded-[14px]" />
         </div>
       </div>
     </NewsStateShell>

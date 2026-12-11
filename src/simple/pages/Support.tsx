@@ -9,6 +9,8 @@ import { infoApi } from '@/api/info';
 import { useAuthStore } from '@/store/auth';
 import { logger } from '@/utils/logger';
 import { checkRateLimit, getRateLimitResetTime, RATE_LIMIT_KEYS } from '@/utils/rateLimit';
+import { isOpenTicketConflict } from '@/utils/ticketErrors';
+import { getLocalizedApiErrorMessage } from '@/utils/api-error-display';
 import type { SupportConfig, TicketDetail } from '@/types';
 import { Card } from '../components/data-display/Card';
 import { Button } from '@/components/primitives/Button';
@@ -38,7 +40,7 @@ import { SIMPLE_NS } from '../i18n';
  * если понадобится, будет отдельной задачей со своей спекой; пока любая правка
  * здесь — это расхождение с тем, что владелец принял на стенде.
  *
- * Отличия от апстримного оригинала ровно пять, и все механические:
+ * Отличия от апстримного оригинала:
  *
  *   1. карточка FAQ перед формой обращения — та самая правка форка;
  *   2. `Card`, `staggerContainer`/`staggerItem` и `MessageMediaGrid` берутся из
@@ -54,7 +56,8 @@ import { SIMPLE_NS } from '../i18n';
  *      то есть менял слова и экспертному режиму заодно; из-за этого файл нельзя
  *      было откатить к апстриму. Теперь наш текст живёт здесь, апстримный —
  *      в апстримных локалях, и оба режима говорят каждый своими словами;
- *   5. имя логгера — `SimpleSupport`, иначе два режима неразличимы в консоли.
+ *   5. имя логгера — `SimpleSupport`, иначе два режима неразличимы в консоли;
+ *   6. завершение запроса не меняет чужую форму после перехода (#81).
  *
  * ⚠️ `/support?ticket=<id>` (переход из колокольчика) работает как в апстриме:
  * параметр никто не читает, тикет выбирается руками. Шов сверяет `pathname`, а
@@ -105,7 +108,14 @@ export function SimpleSupport() {
   const [newTitle, setNewTitle] = useState('');
   const [newMessage, setNewMessage] = useState('');
   const [replyMessage, setReplyMessage] = useState('');
-  const [rateLimitError, setRateLimitError] = useState<string | null>(null);
+  // Единая ошибка формы (upstream v1.82). Каждая смена формы, отмена и новая
+  // отправка отзывают право старого запроса менять UI, даже при возврате в ту же форму.
+  const [formError, setFormError] = useState<string | null>(null);
+  const formRevision = useRef(0);
+  const resetFormContext = () => {
+    formRevision.current += 1;
+    setFormError(null);
+  };
 
   // Media attachment states (multi-upload, up to 10)
   const [createAttachments, setCreateAttachments] = useState<MediaAttachment[]>([]);
@@ -189,7 +199,7 @@ export function SimpleSupport() {
   };
 
   const createMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (_revision: number) => {
       const ready = createAttachments.filter((a) => a.fileId) as Array<{ fileId: string }>;
       const media =
         ready.length > 0
@@ -201,18 +211,38 @@ export function SimpleSupport() {
           : undefined;
       return ticketsApi.createTicket(newTitle, newMessage, media);
     },
-    onSuccess: (ticket) => {
+    onSuccess: (ticket, revision) => {
       queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      if (revision !== formRevision.current) return;
       setShowCreateForm(false);
+      resetFormContext();
       setNewTitle('');
       setNewMessage('');
       clearCreateAttachments();
       setSelectedTicket(ticket);
     },
+    onError: (error, revision) => {
+      // Без этого отказ бэка (чаще всего 409 «уже есть открытый тикет») уходил
+      // в никуда: форма просто оставалась на месте, и пользователь жал «Отправить»
+      // снова и снова, не понимая, почему обращение не создаётся.
+      log.error('Ticket creation failed', error);
+      const conflict = isOpenTicketConflict(error);
+      if (conflict) {
+        // Открытый тикет мог появиться в другой сессии (бот, второе устройство) —
+        // подтягиваем список, чтобы пользователю было куда перейти.
+        queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      }
+      if (revision !== formRevision.current) return;
+      setFormError(
+        conflict
+          ? t('support.errors.alreadyOpenTicket')
+          : getLocalizedApiErrorMessage(error, t('support.errors.createFailed'), t),
+      );
+    },
   });
 
   const replyMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({ ticketId }: { ticketId: number; revision: number }) => {
       const ready = replyAttachments.filter((a) => a.fileId) as Array<{ fileId: string }>;
       const media =
         ready.length > 0
@@ -222,12 +252,21 @@ export function SimpleSupport() {
               media_items: ready.map((a) => ({ type: 'photo' as const, file_id: a.fileId })),
             }
           : undefined;
-      await ticketsApi.addMessage(selectedTicket!.id, replyMessage, media);
+      await ticketsApi.addMessage(ticketId, replyMessage, media);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['ticket', selectedTicket?.id] });
+    onSuccess: (_data, { ticketId, revision }) => {
+      queryClient.invalidateQueries({ queryKey: ['ticket', ticketId] });
+      if (revision !== formRevision.current) return;
+      setFormError(null);
       setReplyMessage('');
       clearReplyAttachments();
+    },
+    onError: (error, { revision }) => {
+      // Ответ в тикет молчал ровно так же: 403 (блокировка в поддержке) и 400
+      // (тикет уже закрыт) выглядели как «кнопка не работает».
+      log.error('Ticket reply failed', error);
+      if (revision !== formRevision.current) return;
+      setFormError(getLocalizedApiErrorMessage(error, t('support.errors.replyFailed'), t));
     },
   });
 
@@ -371,6 +410,7 @@ export function SimpleSupport() {
           onClick={() => {
             setShowCreateForm(true);
             setSelectedTicket(null);
+            resetFormContext();
             clearCreateAttachments();
           }}
         >
@@ -447,6 +487,7 @@ export function SimpleSupport() {
                   onClick={() => {
                     setSelectedTicket(ticket as unknown as TicketDetail);
                     setShowCreateForm(false);
+                    resetFormContext();
                     clearReplyAttachments();
                   }}
                   className={`w-full rounded-bento border p-4 text-left transition-all ${
@@ -487,14 +528,14 @@ export function SimpleSupport() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  setRateLimitError(null);
+                  resetFormContext();
                   // Rate limit: max 3 tickets per 60 seconds
                   if (!checkRateLimit(RATE_LIMIT_KEYS.TICKET_CREATE, 3, 60000)) {
                     const resetTime = getRateLimitResetTime(RATE_LIMIT_KEYS.TICKET_CREATE);
-                    setRateLimitError(t('support.tooManyRequests', { seconds: resetTime }));
+                    setFormError(t('support.tooManyRequests', { seconds: resetTime }));
                     return;
                   }
-                  createMutation.mutate();
+                  createMutation.mutate(formRevision.current);
                 }}
                 className="space-y-4"
               >
@@ -568,9 +609,9 @@ export function SimpleSupport() {
                   )}
                 </div>
 
-                {rateLimitError && (
+                {formError && (
                   <div className="rounded-xl border border-error-500/30 bg-error-500/10 p-3 text-sm text-error-400">
-                    {rateLimitError}
+                    {formError}
                   </div>
                 )}
 
@@ -588,6 +629,7 @@ export function SimpleSupport() {
                     variant="secondary"
                     onClick={() => {
                       setShowCreateForm(false);
+                      resetFormContext();
                       clearCreateAttachments();
                     }}
                   >
@@ -662,14 +704,17 @@ export function SimpleSupport() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    setRateLimitError(null);
+                    resetFormContext();
                     // Rate limit: max 5 replies per 30 seconds
                     if (!checkRateLimit(RATE_LIMIT_KEYS.TICKET_REPLY, 5, 30000)) {
                       const resetTime = getRateLimitResetTime(RATE_LIMIT_KEYS.TICKET_REPLY);
-                      setRateLimitError(t('support.tooManyRequests', { seconds: resetTime }));
+                      setFormError(t('support.tooManyRequests', { seconds: resetTime }));
                       return;
                     }
-                    replyMutation.mutate();
+                    replyMutation.mutate({
+                      ticketId: selectedTicket.id,
+                      revision: formRevision.current,
+                    });
                   }}
                   className="border-t border-dark-800/50 pt-4"
                 >
@@ -735,9 +780,9 @@ export function SimpleSupport() {
                         <SendIcon className="h-4 w-4" />
                       </Button>
                     </div>
-                    {rateLimitError && (
+                    {formError && (
                       <div className="mt-2 rounded-lg border border-error-500/30 bg-error-500/10 p-2 text-sm text-error-400">
-                        {rateLimitError}
+                        {formError}
                       </div>
                     )}
                   </div>
@@ -753,19 +798,7 @@ export function SimpleSupport() {
           ) : (
             <div className="flex flex-col items-center justify-center py-16">
               <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-dark-800">
-                <svg
-                  className="h-8 w-8 text-dark-500"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={1.5}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M20.25 8.511c.884.284 1.5 1.128 1.5 2.097v4.286c0 1.136-.847 2.1-1.98 2.193-.34.027-.68.052-1.02.072v3.091l-3-3c-1.354 0-2.694-.055-4.02-.163a2.115 2.115 0 01-.825-.242m9.345-8.334a2.126 2.126 0 00-.476-.095 48.64 48.64 0 00-8.048 0c-1.131.094-1.976 1.057-1.976 2.192v4.286c0 .837.46 1.58 1.155 1.951m9.345-8.334V6.637c0-1.621-1.152-3.026-2.76-3.235A48.455 48.455 0 0011.25 3c-2.115 0-4.198.137-6.24.402-1.608.209-2.76 1.614-2.76 3.235v6.226c0 1.621 1.152 3.026 2.76 3.235.577.075 1.157.14 1.74.194V21l4.155-4.155"
-                  />
-                </svg>
+                <ChatIcon className="h-8 w-8 text-dark-500" />
               </div>
               <div className="text-dark-400">{tSimple('support.selectTicket')}</div>
             </div>

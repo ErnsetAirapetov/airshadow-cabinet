@@ -11,6 +11,8 @@ export interface TrafficPurchaseInfo {
 
 export interface UserSubscriptionInfo {
   id: number;
+  /** Panel identity of this subscription; older backends may omit it. */
+  remnawave_id?: number | null;
   status: string;
   is_trial: boolean;
   start_date: string | null;
@@ -25,6 +27,8 @@ export interface UserSubscriptionInfo {
   sbp_recurring_id: number | null;
   is_active: boolean;
   days_remaining: number;
+  /** Открыт временный доступ (грейс) до этого числа; null — обычная подписка. */
+  grace_until?: string | null;
   purchased_traffic_gb: number;
   traffic_purchases: TrafficPurchaseInfo[];
 }
@@ -46,6 +50,8 @@ export interface UserListItemSubscription {
   traffic_used_gb: number;
   traffic_limit_gb: number;
   device_limit: number;
+  /** Открыт временный доступ (грейс) до этого числа; null — обычная подписка. */
+  grace_until?: string | null;
 }
 
 export interface UserListItem {
@@ -60,6 +66,12 @@ export interface UserListItem {
   balance_rubles: number;
   created_at: string;
   last_activity: string | null;
+  /** Подключён к VPN прямо сейчас (по панели); null/нет поля — панель не ответила или бот старый. */
+  is_online?: boolean | null;
+  /** Отметка последнего подключения из панели: по ней строка сама гасит точку «в сети». */
+  online_at?: string | null;
+  /** Открыт временный доступ (грейс) до этого числа — подписка истекла, а VPN ещё работает. */
+  grace_until?: string | null;
   has_subscription: boolean;
   subscription_status: string | null;
   subscription_is_trial: boolean;
@@ -142,7 +154,10 @@ export interface UserDetailResponse {
   promo_offer_discount_source: string | null;
   promo_offer_discount_expires_at: string | null;
   recent_transactions: UserTransactionItem[];
-  remnawave_uuid: string | null;
+  remnawave_id: number | null;
+  /** Режим продаж бота; старый бот не присылает — см. `salesModeOf`. */
+  sales_mode?: 'classic' | 'tariffs';
+  multi_tariff_enabled?: boolean;
 }
 
 export interface UserPanelInfo {
@@ -271,7 +286,7 @@ export interface UserAvailableTariffsResponse {
 
 // Sync types
 export interface PanelUserInfo {
-  uuid: string | null;
+  id: number;
   short_uuid: string | null;
   username: string | null;
   status: string | null;
@@ -295,7 +310,7 @@ export interface SyncToPanelResponse {
   success: boolean;
   message: string;
   action: string;
-  panel_uuid: string | null;
+  panel_user_id: number | null;
   changes: Record<string, unknown>;
   errors: string[];
 }
@@ -303,7 +318,7 @@ export interface SyncToPanelResponse {
 export interface PanelSyncStatusResponse {
   user_id: number;
   telegram_id: number;
-  remnawave_uuid: string | null;
+  remnawave_id: number | null;
   subscription_id: number | null;
   subscription_tariff_name: string | null;
   last_sync: string | null;
@@ -320,6 +335,9 @@ export interface PanelSyncStatusResponse {
   panel_traffic_used_gb: number;
   panel_device_limit: number;
   panel_squads: string[];
+  /** Открыт временный доступ (грейс): панель намеренно держит его настройки. */
+  grace_open?: boolean;
+  grace_until?: string | null;
   has_differences: boolean;
   differences: string[];
 }
@@ -436,29 +454,49 @@ export interface AdminUserGiftsResponse {
   received_total: number;
 }
 
+export interface UsersListParams {
+  offset?: number;
+  limit?: number;
+  search?: string;
+  email?: string;
+  status?: 'active' | 'blocked' | 'deleted';
+  subscription_status?: string;
+  tariff_id?: string;
+  promo_group_id?: number;
+  campaign_id?: number;
+  partner_id?: number;
+  /** Подписка со статусом active истекает в ближайшие N дней (сегмент «истекают»). */
+  expires_within_days?: number;
+  /** Была активность в боте или кабинете за последние N минут. */
+  active_within_minutes?: number;
+  /** Только подключённые к VPN прямо сейчас — по панели (сегмент «онлайн»). */
+  online?: boolean;
+  /** Есть запрет пополнения или покупки. */
+  has_restrictions?: boolean;
+  /** false — ни одной подписки. */
+  has_subscription?: boolean;
+  /** Живая подписка израсходовала от N % лимита (сегмент «трафик на исходе»). */
+  traffic_used_percent_min?: number;
+  /** 0 — ни одной покупки (сегмент «без покупок»). */
+  purchase_count?: number;
+  /** Только с открытым временным доступом (сегмент «в грейсе»). */
+  in_grace?: boolean;
+  sort_by?:
+    | 'created_at'
+    | 'balance'
+    | 'traffic'
+    | 'last_activity'
+    | 'total_spent'
+    | 'purchase_count'
+    | 'subscription_end_date'
+    | 'grace_until';
+  /** Не задано — привычное направление ключа (истечение и грейс с ближайших, остальное с больших). */
+  sort_order?: 'asc' | 'desc';
+}
+
 export const adminUsersApi = {
   // List users
-  getUsers: async (
-    params: {
-      offset?: number;
-      limit?: number;
-      search?: string;
-      email?: string;
-      status?: 'active' | 'blocked' | 'deleted';
-      subscription_status?: string;
-      tariff_id?: string;
-      promo_group_id?: number;
-      campaign_id?: number;
-      partner_id?: number;
-      sort_by?:
-        | 'created_at'
-        | 'balance'
-        | 'traffic'
-        | 'last_activity'
-        | 'total_spent'
-        | 'purchase_count';
-    } = {},
-  ): Promise<UsersListResponse> => {
+  getUsers: async (params: UsersListParams = {}): Promise<UsersListResponse> => {
     const response = await apiClient.get('/cabinet/admin/users', { params });
     return response.data;
   },
@@ -514,6 +552,19 @@ export const adminUsersApi = {
   cancelSbpRecurring: async (userId: number, subId: number): Promise<{ status: string }> => {
     const response = await apiClient.post(
       `/cabinet/admin/users/${userId}/subscriptions/${subId}/cancel-sbp-recurring`,
+    );
+    return response.data;
+  },
+
+  // Delete one of the user's subscriptions (multi-tariff: trials pile up)
+  deleteSubscription: async (
+    userId: number,
+    subId: number,
+    force = false,
+  ): Promise<{ status: string }> => {
+    const response = await apiClient.delete(
+      `/cabinet/admin/users/${userId}/subscriptions/${subId}`,
+      { params: force ? { force: true } : undefined },
     );
     return response.data;
   },

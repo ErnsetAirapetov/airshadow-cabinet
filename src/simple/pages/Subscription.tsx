@@ -4,10 +4,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router';
 import { subscriptionApi } from '@/api/subscription';
+import { useAuthStore } from '@/store/auth';
+import { useSubscriptionMirror } from '@/hooks/useSubscriptionMirror';
 import { DEVICE_ALIAS_MAX_LENGTH } from '@/constants/devices';
 import { WebBackButton } from '../components/WebBackButton';
 import { useDestructiveConfirm } from '@/platform/hooks/useNativeDialog';
 import TrafficProgressBar from '../components/dashboard/TrafficProgressBar';
+import { resolveTrafficValueKind } from '../components/dashboard/trafficView';
+import { hasUnknownManagedTraffic } from '@/utils/trafficAccounting';
+import ManagedTrafficSummary from '../components/subscription/ManagedTrafficSummary';
 import { useTrafficZone } from '@/hooks/useTrafficZone';
 import { formatTraffic } from '@/utils/formatTraffic';
 import { getGlassColors } from '@/utils/glassTheme';
@@ -25,10 +30,17 @@ import {
   RefreshIcon,
   DownloadIcon,
   TrashIcon,
+  ClockIcon,
+  ArrowPathIcon,
+  PhoneIcon,
+  XIcon,
+  PencilIcon,
+  WarningIcon,
 } from '@/components/icons';
 import { useHaptic, usePlatform } from '@/platform';
 import { resolveConnectionUrlForUi } from '@/utils/connectionLink';
 import { getErrorMessage, getInsufficientBalanceError } from '@/utils/subscriptionHelpers';
+import { safeLocal } from '@/utils/safeStorage';
 import { openPaymentUrl } from '@/utils/openPaymentUrl';
 import { useToast } from '@/components/Toast';
 import {
@@ -52,6 +64,7 @@ import {
   resolveSubscriptionInfoRowLayout,
 } from './subscriptionState';
 import { ConnectDeviceButton } from '../components/subscription/ConnectDeviceButton';
+import { MirrorSelector } from '../components/subscription/MirrorSelector';
 import { ExpiredSubscriptionAction } from '../components/subscription/ExpiredSubscriptionAction';
 import { PAGE_RENEW_LABEL_KEY } from '../components/subscription/expiredAction';
 import { TariffChangeOption } from '../components/subscription/TariffChangeOption';
@@ -129,7 +142,7 @@ const CountdownTimer = memo(function CountdownTimer({
             : `1px solid ${g.innerBorder}`,
       }}
     >
-      <div className="mb-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-dark-50/35">
+      <div className="mb-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-dark-400">
         <div
           className="flex h-6 w-6 items-center justify-center rounded-[7px]"
           style={{
@@ -172,7 +185,7 @@ const CountdownTimer = memo(function CountdownTimer({
                 >
                   {display.days}
                 </span>
-                <span className="text-[10px] font-medium text-dark-50/25">
+                <span className="text-[10px] font-medium text-dark-400">
                   {t('subscription.daysShort')}
                 </span>
               </>
@@ -211,7 +224,7 @@ const CountdownTimer = memo(function CountdownTimer({
               </>
             )}
           </div>
-          <div className="text-[10px] font-medium text-dark-50/25">
+          <div className="text-[10px] font-medium text-dark-400">
             {t('subscription.expiresAt')}: {formattedDate}
           </div>
         </div>
@@ -242,7 +255,11 @@ const CountdownTimer = memo(function CountdownTimer({
  * 4. кнопка подключения — сильный акцент инлайн-стилем, работающий в обеих
  *    темах, без привязки к зоне расхода трафика;
  * 5. кнопка продления (`PurchaseCTAButton`) переехала внутрь карточки, под
- *    кнопку подключения; блок ссылки уехал под пару кнопок.
+ *    кнопку подключения; блок ссылки уехал под пару кнопок;
+ * 6. селектор зеркал подписки (#82) — копия `MirrorSelector` в
+ *    `components/subscription/`, выбор и адрес ссылки через общий
+ *    `@/hooks/useSubscriptionMirror`, ключи запросов подписки и ссылки
+ *    доскоплены `userId` (тот же контракт, что в апстримном файле от v1.81+).
  *
  * Всё остальное на странице осталось как было — упрощать сверх спеки нельзя.
  *
@@ -258,6 +275,7 @@ const CountdownTimer = memo(function CountdownTimer({
  * `default`, как у остальных простых страниц).
  */
 export function SimpleSubscription() {
+  const userId = useAuthStore((state) => state.user?.id);
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { formatAmount, currencySymbol } = useCurrency();
@@ -276,7 +294,7 @@ export function SimpleSubscription() {
   const formatPrice = (kopeks: number) =>
     kopeks === 0
       ? t('subscription.free', 'Бесплатно')
-      : `${formatAmount(kopeks / 100)} ${currencySymbol}`;
+      : `${formatAmount(kopeks / 100)}\u00A0${currencySymbol}`;
 
   // Device/traffic topup state
   const [showDeviceTopup, setShowDeviceTopup] = useState(false);
@@ -297,6 +315,11 @@ export function SimpleSubscription() {
     traffic_used_gb: number;
     traffic_used_percent: number;
     is_unlimited: boolean;
+    // Поля managed-учёта v1.81+ (#84) — признак unknown и сводка остатка.
+    traffic_accounting_mode?: 'legacy' | 'managed';
+    traffic_remaining_gb?: number | null;
+    base_traffic_remaining_gb?: number | null;
+    next_traffic_refresh_at?: string | null;
   } | null>(null);
 
   // ⚠️ Запроса `subscriptions-list` здесь БОЛЬШЕ НЕТ, и возвращать его не надо
@@ -311,14 +334,14 @@ export function SimpleSubscription() {
   // страницы, возврат назад в список и удаление истёкшей подписки. Все четыре
   // ветки при одном тарифе и так никогда не срабатывали.
   const { data: subscriptionResponse, isLoading } = useQuery({
-    queryKey: ['subscription', subscriptionId],
+    queryKey: ['subscription', subscriptionId, userId],
     queryFn: () => subscriptionApi.getSubscription(subscriptionId),
     retry: false,
     staleTime: 0,
     refetchOnMount: 'always',
   });
   const { data: connectionLink, isLoading: isConnectionLinkLoading } = useQuery({
-    queryKey: ['connection-link', subscriptionId],
+    queryKey: ['connection-link', subscriptionId, userId],
     queryFn: () => subscriptionApi.getConnectionLink(subscriptionId),
     retry: false,
     staleTime: 0,
@@ -326,7 +349,7 @@ export function SimpleSubscription() {
 
   // Extract subscription from response (null if no subscription)
   const subscription = subscriptionResponse?.subscription ?? null;
-  const displayedConnectionUrl = useMemo(
+  const canonicalConnectionUrl = useMemo(
     () =>
       resolveConnectionUrlForUi({
         mode: connectionLink?.connect_mode,
@@ -352,6 +375,20 @@ export function SimpleSubscription() {
   );
   const shouldHideConnectionLink =
     subscription?.hide_subscription_link || connectionLink?.hide_link;
+
+  // Зеркала подписки (#82): выбор живёт в общем хуке `@/hooks/useSubscriptionMirror`
+  // (ключи `subscription-mirror:<userId>:<subscriptionId>`, только opaque ID в
+  // хранилище), отображаемая ссылка — основная или выбранное зеркало. Без зеркал
+  // `url` отдаёт каноническую ссылку — прежнее поведение страницы один в один.
+  // Скрытая ссылка не показывается: блок ниже по-прежнему под
+  // `displayedConnectionUrl && !shouldHideConnectionLink`, а при
+  // `hide_subscription_link` хуку передаётся `hidden` и список зеркал пуст.
+  const mirrorSelection = useSubscriptionMirror(
+    connectionLink,
+    canonicalConnectionUrl,
+    Boolean(subscription?.hide_subscription_link),
+  );
+  const displayedConnectionUrl = mirrorSelection.url;
 
   // Traffic zone (theme-aware) — called unconditionally at top level
   const usedPercent = trafficData?.traffic_used_percent ?? subscription?.traffic_used_percent ?? 0;
@@ -614,11 +651,12 @@ export function SimpleSubscription() {
         traffic_used_gb: data.traffic_used_gb,
         traffic_used_percent: data.traffic_used_percent,
         is_unlimited: data.is_unlimited,
+        traffic_accounting_mode: data.traffic_accounting_mode,
+        traffic_remaining_gb: data.traffic_remaining_gb,
+        base_traffic_remaining_gb: data.base_traffic_remaining_gb,
+        next_traffic_refresh_at: data.next_traffic_refresh_at,
       });
-      localStorage.setItem(
-        `traffic_refresh_ts_${subscriptionId ?? 'default'}`,
-        Date.now().toString(),
-      );
+      safeLocal.setItem(`traffic_refresh_ts_${subscriptionId ?? 'default'}`, Date.now().toString());
       if (data.rate_limited && data.retry_after_seconds) {
         setTrafficRefreshCooldown(data.retry_after_seconds);
       } else {
@@ -648,9 +686,9 @@ export function SimpleSubscription() {
     return () => clearInterval(timer);
   }, [trafficRefreshCooldown]);
 
-  // Initialize revoke cooldown from localStorage on mount
+  // Initialize revoke cooldown from storage on mount
   useEffect(() => {
-    const ts = localStorage.getItem(`revoke_ts_${subscriptionId ?? 'default'}`);
+    const ts = safeLocal.getItem(`revoke_ts_${subscriptionId ?? 'default'}`);
     if (ts) {
       const elapsed = Math.floor((Date.now() - parseInt(ts, 10)) / 1000);
       const remaining = Math.max(0, 900 - elapsed);
@@ -678,7 +716,7 @@ export function SimpleSubscription() {
       // re-reads the now-empty device list instead of showing the stale cache.
       queryClient.invalidateQueries({ queryKey: ['devices', subscriptionId] });
       haptic.notification('success');
-      localStorage.setItem(`revoke_ts_${subscriptionId ?? 'default'}`, Date.now().toString());
+      safeLocal.setItem(`revoke_ts_${subscriptionId ?? 'default'}`, Date.now().toString());
       setRevokeCooldown(900);
     },
     onError: () => {
@@ -692,7 +730,7 @@ export function SimpleSubscription() {
     if (hasAutoRefreshed.current) return;
     hasAutoRefreshed.current = true;
 
-    const lastRefresh = localStorage.getItem(`traffic_refresh_ts_${subscriptionId ?? 'default'}`);
+    const lastRefresh = safeLocal.getItem(`traffic_refresh_ts_${subscriptionId ?? 'default'}`);
     const now = Date.now();
     const cacheMs = 30 * 1000;
 
@@ -780,6 +818,11 @@ export function SimpleSubscription() {
           const usedGb = trafficData?.traffic_used_gb ?? subscription.traffic_used_gb;
           const isUnlimited =
             (trafficData?.is_unlimited ?? false) || subscription.traffic_limit_gb === 0;
+          // ⚠️ Unknown managed (#84): признак — из общей `hasUnknownManagedTraffic`,
+          // своей копии правила нет. Legacy ему не бывает (режим не `managed`),
+          // поэтому прежние ветки страницы не меняются.
+          const unknownTraffic = hasUnknownManagedTraffic(subscription, trafficData);
+          const trafficValueKind = resolveTrafficValueKind({ unknownTraffic, isUnlimited });
           const connectedDevices = devicesData?.total ?? 0;
           return (
             <div
@@ -869,21 +912,7 @@ export function SimpleSubscription() {
                       className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-[10px]"
                       style={{ background: 'rgba(255,184,0,0.12)' }}
                     >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="rgb(var(--color-urgent-400))"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                        <line x1="12" y1="9" x2="12" y2="13" />
-                        <line x1="12" y1="17" x2="12.01" y2="17" />
-                      </svg>
+                      <WarningIcon className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p
@@ -915,19 +944,7 @@ export function SimpleSubscription() {
                       className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-[10px]"
                       style={{ background: 'rgba(var(--color-accent-400), 0.12)' }}
                     >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="rgb(var(--color-accent-400))"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
+                      <ClockIcon className="h-4 w-4" />
                     </div>
                     <div className="flex-1">
                       <div
@@ -936,7 +953,7 @@ export function SimpleSubscription() {
                       >
                         {t('subscription.trialInfo.title')}
                       </div>
-                      <div className="mt-1 text-[12px] text-dark-50/40">
+                      <div className="mt-1 text-[12px] text-dark-400">
                         {t('subscription.trialInfo.description')}
                       </div>
                       <div className="mt-3 flex flex-wrap gap-4">
@@ -949,7 +966,7 @@ export function SimpleSubscription() {
                               ? t('subscription.days', { count: subscription.days_left })
                               : `${subscription.hours_left}${t('subscription.hours')} ${subscription.minutes_left}${t('subscription.minutes')}`}
                           </span>
-                          <span className="text-[11px] text-dark-50/30">
+                          <span className="text-[11px] text-dark-400">
                             {t('subscription.trialInfo.remaining')}
                           </span>
                         </div>
@@ -960,7 +977,7 @@ export function SimpleSubscription() {
                           >
                             {subscription.traffic_limit_gb || '∞'} {t('common.units.gb')}
                           </span>
-                          <span className="text-[11px] text-dark-50/30">
+                          <span className="text-[11px] text-dark-400">
                             {t('subscription.traffic')}
                           </span>
                         </div>
@@ -971,7 +988,7 @@ export function SimpleSubscription() {
                           >
                             {subscription.device_limit === 0 ? '∞' : subscription.device_limit}
                           </span>
-                          <span className="text-[11px] text-dark-50/30">
+                          <span className="text-[11px] text-dark-400">
                             {t('subscription.devices')}
                           </span>
                         </div>
@@ -984,19 +1001,23 @@ export function SimpleSubscription() {
               {/* ─── Traffic Progress ─── */}
               <div className="mb-6">
                 <div className="mb-2.5 flex items-center justify-between">
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-dark-50/40">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-dark-400">
                     {t('subscription.traffic')}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-dark-50/30">
-                      {isUnlimited
-                        ? formatTraffic(usedGb)
-                        : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
+                    <span className="font-mono text-[11px] text-dark-400">
+                      {/* Прочерк для unknown managed проверяется первым (#84):
+                          иначе «без данных» выглядело бы безлимитом. */}
+                      {trafficValueKind === 'unknown'
+                        ? '—'
+                        : trafficValueKind === 'unlimited'
+                          ? formatTraffic(usedGb)
+                          : `${formatTraffic(usedGb)} / ${formatTraffic(subscription.traffic_limit_gb)}`}
                     </span>
                     <button
                       onClick={() => refreshTrafficMutation.mutate()}
                       disabled={refreshTrafficMutation.isPending || trafficRefreshCooldown > 0}
-                      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-dark-50/30 transition-colors hover:bg-dark-50/[0.05] hover:text-dark-50/50 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-dark-400 transition-colors hover:bg-dark-50/[0.05] hover:text-dark-50/50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <RefreshIcon
                         className="h-3 w-3"
@@ -1010,7 +1031,7 @@ export function SimpleSubscription() {
                 </div>
                 {subscription.traffic_reset_mode &&
                   subscription.traffic_reset_mode !== 'NO_RESET' && (
-                    <div className="mb-2 text-[10px] text-dark-50/25">
+                    <div className="mb-2 text-[10px] text-dark-400">
                       {t(`subscription.trafficReset.${subscription.traffic_reset_mode}`)}
                     </div>
                   )}
@@ -1019,8 +1040,11 @@ export function SimpleSubscription() {
                   limitGb={subscription.traffic_limit_gb}
                   percent={usedPercent}
                   isUnlimited={isUnlimited}
+                  unknownTraffic={unknownTraffic}
                   compact
                 />
+                {/* Сводка managed-трафика (#84): у legacy не рисует ничего. */}
+                <ManagedTrafficSummary subscription={subscription} refreshed={trafficData} />
               </div>
 
               {/* ─── Connect Device Button ───
@@ -1070,9 +1094,10 @@ export function SimpleSubscription() {
 
               {/* ─── Subscription URL ─── */}
               {displayedConnectionUrl && !shouldHideConnectionLink && (
-                <div className="mb-5 flex gap-2">
+                <div className="mb-5 flex flex-wrap gap-2">
+                  <MirrorSelector selection={mirrorSelection} />
                   <code
-                    className="block min-w-0 flex-1 truncate whitespace-nowrap rounded-[10px] px-3 py-2 font-mono text-[11px] text-dark-50/30"
+                    className="block min-w-0 flex-1 truncate whitespace-nowrap rounded-[10px] px-3 py-2 font-mono text-[11px] text-dark-400"
                     style={{
                       background: g.codeBg,
                       border: `1px solid ${g.codeBorder}`,
@@ -1137,7 +1162,7 @@ export function SimpleSubscription() {
                           <div className="text-sm font-semibold text-dark-50">
                             {t('subscription.autoRenewal')}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-dark-50/30">
+                          <div className="mt-0.5 text-[11px] text-dark-400">
                             {t('subscription.daysBeforeExpiry', {
                               count: subscription.autopay_days_before,
                             })}
@@ -1176,7 +1201,7 @@ export function SimpleSubscription() {
               {/* ─── Purchased Traffic Packages ─── */}
               {subscription.traffic_purchases && subscription.traffic_purchases.length > 0 && (
                 <div className="mb-5">
-                  <div className="mb-2 text-[10px] font-medium uppercase tracking-wider text-dark-50/35">
+                  <div className="mb-2 text-[10px] font-medium uppercase tracking-wider text-dark-400">
                     {t('subscription.purchasedTraffic')}
                   </div>
                   <div className="space-y-2">
@@ -1212,8 +1237,8 @@ export function SimpleSubscription() {
                                 ? t('subscription.expired')
                                 : t('subscription.days', { count: purchase.days_remaining })}
                             </div>
-                            <div className="mt-0.5 font-mono text-[9px] text-dark-50/20">
-                              {t('subscription.trafficResetAt')}:{' '}
+                            <div className="mt-0.5 font-mono text-[9px] text-dark-400">
+                              {t('subscription.accounting.packageExpires')}:{' '}
                               {new Date(purchase.expires_at).toLocaleDateString(uiLocale(), {
                                 day: '2-digit',
                                 month: '2-digit',
@@ -1222,6 +1247,22 @@ export function SimpleSubscription() {
                             </div>
                           </div>
                         </div>
+                        {/* Остаток пакета по managed-контракту v1.81+ (#84): строка
+                            печатается только в managed и только когда остаток —
+                            конечное число >= 0; «нет данных» не рисуется ни
+                            нулём, ни прочерком. То же gating-правило — в
+                            апстримном `Subscription.tsx` (сторож:
+                            `trafficView.test.ts`). */}
+                        {subscription.traffic_accounting_mode === 'managed' &&
+                          typeof purchase.remaining_gb === 'number' &&
+                          Number.isFinite(purchase.remaining_gb) &&
+                          purchase.remaining_gb >= 0 && (
+                            <p className="mb-2 text-sm tabular-nums text-dark-300">
+                              {t('subscription.accounting.packageRemaining', {
+                                amount: formatTraffic(purchase.remaining_gb),
+                              })}
+                            </p>
+                          )}
                         <div
                           className="relative h-1.5 overflow-hidden rounded-full"
                           style={{ background: g.trackBg }}
@@ -1233,7 +1274,7 @@ export function SimpleSubscription() {
                             }}
                           />
                         </div>
-                        <div className="mt-1 flex justify-between font-mono text-[9px] text-dark-50/20">
+                        <div className="mt-1 flex justify-between font-mono text-[9px] text-dark-400">
                           <span>
                             {new Date(purchase.created_at).toLocaleDateString(uiLocale())}
                           </span>
@@ -1269,25 +1310,25 @@ export function SimpleSubscription() {
                       </div>
 
                       {sbpUiStateValue === 'off' && (
-                        <div className="mt-0.5 text-[11px] text-dark-50/30">
+                        <div className="mt-0.5 text-[11px] text-dark-400">
                           {t('subscription.sbpRecurring.autopayHint')}
                         </div>
                       )}
                       {sbpUiStateValue === 'pending' && (
-                        <div className="mt-0.5 text-[11px] text-dark-50/30">
+                        <div className="mt-0.5 text-[11px] text-dark-400">
                           {t('subscription.sbpRecurring.statusPending')}
                         </div>
                       )}
                       {sbpUiStateValue === 'active' && sbpInfo && (
                         <>
-                          <div className="mt-0.5 text-[11px] text-dark-50/30">
+                          <div className="mt-0.5 text-[11px] text-dark-400">
                             {t('subscription.sbpRecurring.amountPerInterval', {
                               amount: formatAmount((sbpInfo.amount_kopeks ?? 0) / 100),
                               interval: t(sbpIntervalLabelKey(sbpInfo.interval)),
                             })}
                           </div>
                           {sbpInfo.next_charge_at && (
-                            <div className="mt-0.5 text-[11px] text-dark-50/30">
+                            <div className="mt-0.5 text-[11px] text-dark-400">
                               {t('subscription.sbpRecurring.nextCharge', {
                                 date: new Date(sbpInfo.next_charge_at).toLocaleDateString(
                                   uiLocale(),
@@ -1382,18 +1423,18 @@ export function SimpleSubscription() {
                       </div>
 
                       {lavaUiStateValue === 'off' && (
-                        <div className="mt-0.5 text-[11px] text-dark-50/30">
+                        <div className="mt-0.5 text-[11px] text-dark-400">
                           {t('subscription.lavaRecurring.autopayHint')}
                         </div>
                       )}
                       {lavaUiStateValue === 'pending' && (
-                        <div className="mt-0.5 text-[11px] text-dark-50/30">
+                        <div className="mt-0.5 text-[11px] text-dark-400">
                           {t('subscription.lavaRecurring.statusPending')}
                         </div>
                       )}
                       {lavaUiStateValue === 'active' && lavaInfo && (
                         <>
-                          <div className="mt-0.5 text-[11px] text-dark-50/30">
+                          <div className="mt-0.5 text-[11px] text-dark-400">
                             {(() => {
                               const periodKey = lavaPeriodLabelKey(lavaInfo.charge_days);
                               const amount = formatAmount((lavaInfo.amount_kopeks ?? 0) / 100);
@@ -1409,7 +1450,7 @@ export function SimpleSubscription() {
                             })()}
                           </div>
                           {lavaInfo.next_charge_at && (
-                            <div className="mt-0.5 text-[11px] text-dark-50/30">
+                            <div className="mt-0.5 text-[11px] text-dark-400">
                               {t('subscription.lavaRecurring.nextCharge', {
                                 date: new Date(lavaInfo.next_charge_at).toLocaleDateString(
                                   uiLocale(),
@@ -1502,7 +1543,7 @@ export function SimpleSubscription() {
           >
             <TrashIcon className="h-8 w-8" />
           </div>
-          <div className="text-sm text-dark-50/30">{t('subscription.noSubscription')}</div>
+          <div className="text-sm text-dark-400">{t('subscription.noSubscription')}</div>
         </div>
       )}
 
@@ -1531,7 +1572,7 @@ export function SimpleSubscription() {
               <h2 className="text-base font-bold tracking-tight text-dark-50">
                 {t('subscription.pause.title')}
               </h2>
-              <div className="mt-1 text-[12px] text-dark-50/35">
+              <div className="mt-1 text-[12px] text-dark-400">
                 {subscription.is_limited
                   ? t('subscription.trafficLimited')
                   : subscription.status === 'disabled'
@@ -1623,7 +1664,7 @@ export function SimpleSubscription() {
                   >
                     {t('subscription.pause.pausedInfo')}
                   </div>
-                  <div className="mt-1 text-[12px] text-dark-50/35">
+                  <div className="mt-1 text-[12px] text-dark-400">
                     {t('subscription.pause.pausedDescription')}{' '}
                     {new Date(subscription.end_date).toLocaleDateString(uiLocale())} (
                     {t('subscription.pause.days', { count: subscription.days_left })})
@@ -1650,7 +1691,7 @@ export function SimpleSubscription() {
               return (
                 <div className="mt-4">
                   <div className="mb-2 flex items-center justify-between">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-dark-50/35">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-dark-400">
                       {t('subscription.pause.nextCharge')}
                     </span>
                     <span className="font-mono text-[12px] font-semibold text-dark-50">
@@ -1673,7 +1714,7 @@ export function SimpleSubscription() {
                     />
                   </div>
                   {subscription.daily_price_kopeks && (
-                    <div className="mt-2 text-center text-[11px] text-dark-50/25">
+                    <div className="mt-2 text-center text-[11px] text-dark-400">
                       {t('subscription.pause.willBeCharged')}:{' '}
                       {formatPrice(subscription.daily_price_kopeks)}
                     </div>
@@ -1836,19 +1877,7 @@ export function SimpleSubscription() {
                   {revokeMutation.isPending ? (
                     <div className="h-5 w-5 animate-spin rounded-full border-2 border-warning-400/30 border-t-amber-400" />
                   ) : (
-                    <svg
-                      className="h-5 w-5"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182"
-                      />
-                    </svg>
+                    <ArrowPathIcon className="h-5 w-5" />
                   )}
                 </div>
               </div>
@@ -1909,7 +1938,7 @@ export function SimpleSubscription() {
             </div>
           ) : devicesData && devicesData.devices.length > 0 ? (
             <div className="space-y-2">
-              <div className="mb-2 font-mono text-[11px] text-dark-50/30">
+              <div className="mb-2 font-mono text-[11px] text-dark-400">
                 {devicesData.device_limit === 0
                   ? `${devicesData.total} · ∞`
                   : `${devicesData.total} / ${t('subscription.devices', { count: devicesData.device_limit })}`}
@@ -1936,19 +1965,7 @@ export function SimpleSubscription() {
                         className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-[10px]"
                         style={{ background: g.trackBg }}
                       >
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke={g.textSecondary}
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M10.5 1.5H8.25A2.25 2.25 0 006 3.75v16.5a2.25 2.25 0 002.25 2.25h7.5A2.25 2.25 0 0018 20.25V3.75a2.25 2.25 0 00-2.25-2.25H13.5m-3 0V3h3V1.5m-3 0h3m-3 18.75h3" />
-                        </svg>
+                        <PhoneIcon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0 flex-1">
                         {isEditing ? (
@@ -1984,9 +2001,9 @@ export function SimpleSubscription() {
                             {displayName}
                           </div>
                         )}
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-dark-50/30">
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-dark-400">
                           <span className="truncate">{device.platform}</span>
-                          <span className="font-mono text-dark-50/20">
+                          <span className="font-mono text-dark-400">
                             {device.hwid.slice(0, 8).toUpperCase()}
                           </span>
                         </div>
@@ -2010,19 +2027,7 @@ export function SimpleSubscription() {
                             title={t('subscription.renameDeviceSave', 'Сохранить')}
                             aria-label={t('subscription.renameDeviceSave', 'Сохранить')}
                           >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M5 13l4 4L19 7" />
-                            </svg>
+                            <CheckIcon className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
@@ -2036,19 +2041,7 @@ export function SimpleSubscription() {
                             title={t('subscription.renameDeviceCancel', 'Отмена')}
                             aria-label={t('subscription.renameDeviceCancel', 'Отмена')}
                           >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M6 18L18 6M6 6l12 12" />
-                            </svg>
+                            <XIcon className="h-4 w-4" />
                           </button>
                         </>
                       ) : (
@@ -2064,19 +2057,7 @@ export function SimpleSubscription() {
                             title={t('subscription.renameDevice', 'Переименовать')}
                             aria-label={t('subscription.renameDevice', 'Переименовать')}
                           >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
-                            </svg>
+                            <PencilIcon className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
@@ -2094,19 +2075,7 @@ export function SimpleSubscription() {
                             title={t('subscription.deleteDevice')}
                             aria-label={t('subscription.deleteDevice')}
                           >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                            </svg>
+                            <TrashIcon className="h-4 w-4" />
                           </button>
                         </>
                       )}
@@ -2116,7 +2085,7 @@ export function SimpleSubscription() {
               })}
             </div>
           ) : (
-            <div className="py-8 text-center text-[12px] text-dark-50/25">
+            <div className="py-8 text-center text-[12px] text-dark-400">
               {t('subscription.noDevices')}
             </div>
           )}
