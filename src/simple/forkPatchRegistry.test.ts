@@ -42,10 +42,9 @@
 // переносятся только путь, локаль и временные каталоги. Ни одна GIT_* не
 // наследуется — GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_OBJECT_DIRECTORY
 // перенаправили бы репозиторий и индекс в чужое дерево, а мутационная фикстура
-// пишет (git add, git commit). Перед первой записью и перед чтением расхождений
-// дерево проверяется на принадлежность (assertOwnedTree): git обязан отвечать за
-// тот каталог, которому его дали, а индекс — лежать внутри его .git. Секреты
-// процесса детям (git, biome) не передаются.
+// пишет (git add, git commit). Чтение сверяет корень дерева (включая linked
+// worktree); запись дополнительно требует свой каталог .git и свой индекс.
+// Секреты процесса детям (git, biome) не передаются.
 //
 // Зависимость от `.git` есть только у этого теста. Сборка (`npm run build`,
 // `npm run build:docker`) к git не обращается, а `.dockerignore` вырезает из
@@ -56,17 +55,18 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -197,82 +197,64 @@ function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = gitEnv()):
   });
 }
 
-function isDirectory(path: string): boolean {
+/** Проверка корня для чтения: у linked worktree Git-dir штатно вне дерева. */
+function assertOwnedTree(cwd: string, env: NodeJS.ProcessEnv = gitEnv()): string {
+  let actual: string;
+  let expected: string;
   try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function realPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-/** `child` лежит внутри `parent` — без выхода через `..` и без symlink-обхода. */
-function isInside(parent: string, child: string): boolean {
-  const rel = relative(parent, child);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
-}
-
-/**
- * Принадлежность дерева, в котором git собирается работать: рабочий корень —
- * ровно ожидаемый каталог, `.git` — настоящий каталог, индекс — внутри него.
- * Вызывается ДО записей фикстуры и перед чтением расхождений: с подсунутым
- * `GIT_DIR`/`GIT_WORK_TREE` иначе сверила бы чужое дерево, а фикстура писала
- * бы в чужой индекс.
- */
-function assertOwnedTree(
-  cwd: string,
-  env: NodeJS.ProcessEnv = gitEnv(),
-): { topLevel: string; gitDir: string; indexFile: string } {
-  let topLevel: string;
-  let gitDir: string;
-  try {
-    topLevel = runGit(cwd, ['rev-parse', '--show-toplevel'], env).trim();
-    gitDir = runGit(cwd, ['rev-parse', '--absolute-git-dir'], env).trim();
+    actual = realpathSync(runGit(cwd, ['rev-parse', '--show-toplevel'], env).replace(/\n$/, ''));
+    expected = realpathSync(cwd);
   } catch (error) {
     throw new RegistryParseError(
       `git не отчитался о рабочем дереве для ${cwd}: ${firstLine(error)} — ` +
         'сверка реестра невозможна, а не «нечего проверять».',
     );
   }
-  const expected = realPath(cwd);
-  if (realPath(topLevel) !== expected) {
+  if (actual !== expected) {
     throw new RegistryParseError(
-      `git назвал рабочим деревом ${topLevel}, ожидалось ${cwd}: окружение или ` +
+      `git назвал рабочим деревом ${actual}, ожидалось ${cwd}: окружение или ` +
         'ссылка уводит сверку (и любую запись) в чужое дерево.',
     );
   }
-  const gitDirReal = realPath(gitDir);
-  if (!isDirectory(gitDirReal)) {
-    throw new RegistryParseError(
-      `каталог git-объектов ${gitDirReal} не найден — дерево повреждено`,
-    );
-  }
-  let indexFile: string;
+  return expected;
+}
+
+/** Проверка перед записью: только локальный .git, без gitfile и ссылок. */
+function assertWritableFixture(cwd: string, env: NodeJS.ProcessEnv): void {
+  const root = assertOwnedTree(cwd, env);
+  const localGitDir = join(root, '.git');
   try {
-    indexFile = runGit(
-      cwd,
-      ['rev-parse', '--path-format=absolute', '--git-path', 'index'],
-      env,
-    ).trim();
-  } catch {
-    // git < 2.31 не знает --path-format: индекс лежит в .git по определению
-    indexFile = resolve(gitDirReal, 'index');
-  }
-  const indexReal = realPath(indexFile);
-  if (!isInside(gitDirReal, indexReal)) {
+    const gitPath = (...args: string[]) => {
+      const path = runGit(cwd, ['rev-parse', '--path-format=absolute', ...args], env).replace(
+        /\n$/,
+        '',
+      );
+      if (!isAbsolute(path)) throw new RegistryParseError(`git не вернул абсолютный путь: ${args}`);
+      return process.platform === 'win32' ? path.replace(/\//g, '\\') : path;
+    };
+    if (
+      !lstatSync(localGitDir).isDirectory() ||
+      realpathSync(gitPath('--absolute-git-dir')) !== localGitDir ||
+      realpathSync(gitPath('--git-common-dir')) !== localGitDir
+    ) {
+      throw new RegistryParseError(`для записи нужен собственный каталог ${localGitDir}`);
+    }
+    const localIndex = join(localGitDir, 'index');
+    const index = lstatSync(localIndex, { throwIfNoEntry: false });
+    // До первого add индекса ещё нет. Ссылка (даже битая) не считается отсутствием.
+    if (gitPath('--git-path', 'index') !== localIndex || (index && !index.isFile())) {
+      throw new RegistryParseError(`для записи нужен собственный индекс ${localIndex}`);
+    }
+  } catch (error) {
     throw new RegistryParseError(
-      `индекс ${indexReal} лежит вне каталога git ${gitDirReal}: это чужой индекс, ` +
-        'писать в него нельзя.',
+      `не подтверждена принадлежность Git-фикстуры ${cwd}: ${firstLine(error)}`,
     );
   }
-  return { topLevel, gitDir: gitDirReal, indexFile: indexReal };
+}
+
+function writeFixtureGit(cwd: string, args: string[], env: NodeJS.ProcessEnv): string {
+  assertWritableFixture(cwd, env);
+  return runGit(cwd, args, env);
 }
 
 /**
@@ -648,8 +630,7 @@ function compare(
 }
 
 function checkForkDivergence(cwd: string, point: { ref: string; commit: string }): CompareResult {
-  // Первое дело — убедиться, что git отвечает за то дерево, которое мы дали:
-  // с чужим GIT_DIR/GIT_WORK_TREE сверка показала бы зелёный по чужому индексу.
+  // Сверяем HEAD именно этого рабочего дерева; индекс для чтения не нужен.
   assertOwnedTree(cwd);
   const commit = resolveUpstreamCommit(cwd, point);
   const changes = collectChanges(cwd, commit);
@@ -707,21 +688,20 @@ function makeFixture(options: {
   // объекты в чужое дерево — а фикстура пишет.
   const env = fixtureGitEnv();
   const git = (args: string[]) => runGit(dir, args, env);
+  const gitWrite = (args: string[]) => writeFixtureGit(dir, args, env);
 
   git(['init', '-q', '-b', 'main']);
-  // принадлежность дерева проверяется ДО первой записи (git add / commit)
-  assertOwnedTree(dir, env);
   for (const [path, content] of Object.entries(options.upstreamFiles)) {
     write(dir, path, content);
   }
   write(dir, CANON_PATH, options.registry);
-  git(['add', '-A']);
-  git(['commit', '-q', '-m', 'upstream point']);
+  gitWrite(['add', '-A']);
+  gitWrite(['commit', '-q', '-m', 'upstream point']);
   const commit = git(['rev-parse', 'HEAD']).trim();
-  git(['tag', 'v0.0.1-fixture']);
+  gitWrite(['tag', 'v0.0.1-fixture']);
 
   options.fork(dir);
-  git(['add', '-A']);
+  gitWrite(['add', '-A']);
   // `--quiet` даёт ненулевой выход, когда в индексе есть изменения: иначе
   // фикстура «пустого diff» падала бы на git commit, а не на стороже.
   let staged = true;
@@ -731,8 +711,7 @@ function makeFixture(options: {
   } catch {
     staged = true;
   }
-  if (staged) git(['commit', '-q', '-m', 'fork changes']);
-  assertOwnedTree(dir, env);
+  if (staged) gitWrite(['commit', '-q', '-m', 'fork changes']);
 
   return { dir, point: { ref: 'v0.0.1-fixture', commit } };
 }
@@ -1107,19 +1086,22 @@ describe('изоляция окружения git-вызовов фикстур�
     const git = (args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env });
 
     git(['init', '-q', '-b', 'main']);
-    assertOwnedTree(repo, env); // принадлежность дерева — ДО первой записи
     writeFileSync(join(repo, 'a.ts'), 'export const a = 1;\n');
-    git(['add', '-A']);
-    git([
-      '-c',
-      'user.name=env test',
-      '-c',
-      'user.email=env@invalid.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'own tree',
-    ]);
+    writeFixtureGit(repo, ['add', '-A'], env);
+    writeFixtureGit(
+      repo,
+      [
+        '-c',
+        'user.name=env test',
+        '-c',
+        'user.email=env@invalid.invalid',
+        'commit',
+        '-q',
+        '-m',
+        'own tree',
+      ],
+      env,
+    );
 
     expect(git(['rev-parse', '--show-toplevel']).trim()).toBe(realpathSync(repo));
     expect(existsSync(join(repo, '.git', 'index'))).toBe(true);
@@ -1146,6 +1128,55 @@ describe('изоляция окружения git-вызовов фикстур�
     expect(() => assertOwnedTree(repo, clean)).not.toThrow();
   });
 
+  it.each(['gitfile', 'symlink', 'GIT_DIR'])(
+    'чужой Git-dir (%s) запрещён только для записи',
+    (redirect) => {
+      const root = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-gitdir-'));
+      tempDirs.push(root);
+      const repo = join(root, 'repo');
+      const external = join(root, 'external');
+      mkdirSync(repo);
+      mkdirSync(external);
+      const clean = gitEnv();
+      runGit(external, ['init', '-q', '-b', 'main'], clean);
+      const gitDir = join(realpathSync(external), '.git');
+      let env = clean;
+      if (redirect === 'gitfile') {
+        writeFileSync(join(repo, '.git'), `gitdir: ${gitDir}\n`);
+      } else if (redirect === 'symlink') {
+        symlinkSync(gitDir, join(repo, '.git'), 'junction');
+      } else {
+        runGit(repo, ['init', '-q', '-b', 'main'], clean);
+        env = { ...clean, GIT_DIR: gitDir, GIT_WORK_TREE: repo };
+      }
+
+      // После init только проверки: add/commit во внешний репозиторий не вызываются.
+      expect(assertOwnedTree(repo, env)).toBe(realpathSync(repo));
+      expect(realpathSync(runGit(repo, ['rev-parse', '--absolute-git-dir'], env).trim())).toBe(
+        gitDir,
+      );
+      expect(() => assertWritableFixture(repo, env)).toThrowError(/нужен собственный каталог/);
+      expect(existsSync(join(gitDir, 'index'))).toBe(false);
+    },
+  );
+
+  it('подменённый индекс запрещён для записи даже при своём каталоге .git', () => {
+    const root = mkdtempSync(join(tmpdir(), 'airshadow-fork-registry-index-'));
+    tempDirs.push(root);
+    const env = gitEnv();
+    runGit(root, ['init', '-q', '-b', 'main'], env);
+    const externalIndex = join(realpathSync(root), 'outside-index');
+    expect(() =>
+      assertWritableFixture(root, { ...env, GIT_INDEX_FILE: externalIndex }),
+    ).toThrowError(/нужен собственный индекс/);
+    // На Windows создание файловой ссылки может требовать привилегий.
+    if (process.platform !== 'win32') {
+      symlinkSync(externalIndex, join(root, '.git', 'index'), 'file');
+      expect(() => assertWritableFixture(root, env)).toThrowError(/нужен собственный индекс/);
+    }
+    expect(existsSync(externalIndex)).toBe(false);
+  });
+
   it('прогон фикстуры не меняет process.env теста', () => {
     const snapshot = () =>
       Object.entries(process.env).map(([key, value]) => `${key}=${value ?? ''}`);
@@ -1170,7 +1201,7 @@ describe('изоляция окружения git-вызовов фикстур�
     expect(head).not.toBe(point.commit);
     // Синтетическая подмена: git разрешает голое имя по порядку
     // refs/<имя> → refs/tags/<имя>, то есть refs/ стоит ВЫШЕ тега.
-    runGit(dir, ['update-ref', `refs/${point.ref}`, head]);
+    writeFixtureGit(dir, ['update-ref', `refs/${point.ref}`, head], gitEnv());
     expect(runGit(dir, ['rev-parse', '--verify', '--quiet', `${point.ref}^{commit}`]).trim()).toBe(
       head,
     );
